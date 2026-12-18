@@ -71,7 +71,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ffmpeg unzip python3-pip
           python3 -m pip install --upgrade pip
-          python3 -m pip install pillow fonttools brotli
+          python3 -m pip install pillow fonttools brotli lz4
 
       - name: Setup Rust Nightly + armv7a-none-eabihf target
         uses: dtolnay/rust-toolchain@nightly
@@ -178,7 +178,33 @@ jobs:
               assert "packs_ext/dlc_dynamic_skins.pak" in names, "Missing packs_ext/dlc_dynamic_skins.pak"
               vpk_mb = os.path.getsize(vpk) / (1024 * 1024)
               print(f"Full VPK size: {vpk_mb:.2f} MiB ({len(names)} entries)")
-              assert vpk_mb >= 350.0, f"Unexpectedly small VPK ({vpk_mb:.2f} MiB) — missing HD assets/skins?"
+              assert 350.0 <= vpk_mb <= 420.0, f"Unexpected VPK size ({vpk_mb:.2f} MiB) — check LZ4 GXT / HD assets!"
+              # Verify LZ4-compressed full-resolution mascot .gxt headers inside ui_art.pak (prevents 6-col flicker regression!)
+              import lz4.block
+              ui_pak = zf.read("packs/ui_art.pak")
+              ui_mb = len(ui_pak) / (1024 * 1024)
+              print(f"ui_art.pak inside VPK: {ui_mb:.2f} MiB")
+              assert ui_mb <= 185.0, f"ui_art.pak too large ({ui_mb:.2f} MiB) — LZ4 or duplicate PNG replacement failed!"
+              pm, pv, pcnt, pfl, ptoff = struct.unpack_from("<4sIIIQ", ui_pak, 0)
+              assert pm == b"NNPK" and pv == 1
+              pents = [struct.unpack_from("<QQIIII", ui_pak, ptoff + i * 32) for i in range(pcnt)]
+              pstrs = ui_pak[ptoff + pcnt * 32:]
+              expected_mascots = {
+                  "assets/vfx/bg_zhenji.gxt":   (1920, 1872, 2048, 2048),
+                  "assets/vfx/bg_diaochan.gxt": (1920, 1664, 2048, 2048),
+                  "assets/vfx/bg_xiaosha.gxt":  (1280,  960, 2048, 1024),
+              }
+              seen_mascots = {}
+              for h64, doff, dsz, poff, plen, efl in pents:
+                  nm = pstrs[poff:poff + plen].decode("utf-8")
+                  if nm in expected_mascots:
+                      assert efl & 1, f"{nm} must be LZ4 compressed (flags={efl})"
+                      raw = lz4.block.decompress(ui_pak[doff:doff + dsz])
+                      gm, ow, oh, pw, ph, gfmt = struct.unpack_from("<4sHHHHI", raw, 0)
+                      assert gm == b"NNTX" and gfmt == 1
+                      seen_mascots[nm] = (ow, oh, pw, ph)
+              print("Verified mascot .gxt headers:", seen_mascots)
+              assert seen_mascots == expected_mascots, f"Mascot grid mismatch: {seen_mascots} != {expected_mascots}"
               sfo = zf.read("sce_sys/param.sfo")
           magic, ver, key_off, data_off, cnt = struct.unpack_from("<4sIIII", sfo, 0)
           assert magic == b"\x00PSF", "Invalid param.sfo magic"

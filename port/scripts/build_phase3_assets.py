@@ -491,14 +491,14 @@ def build_ui_art_pak(out_pak: str) -> None:
 
         with ThreadPoolExecutor(max_workers=workers) as ex:
             ty_cards_ok = sum(ex.map(_copy_lossless_card, ty_jobs))
-            # Half-frame decimated (6x9 / 6x8 / 4x5 matching vita_noname_ui.js MASCOT_PRESETS) at native 1.0x
+            # Full-frame (12x9 / 12x8 / 8x5 matching vita_noname_ui.js MASCOT_PRESETS 1-to-1!) at native 1.0x
             # per-frame pixel resolution + alpha-safe unsharp mask + smooth cosine edge feathering (lossless RGBA PNG!)
             from PIL import ImageFilter
             # (src_cols, src_frames, dst_cols, dst_frames, fl, fr, ft)
             MASCOT_GRID = {
-                "bg_zhenji.png":   (12, 108, 6, 54, 28, 18, 14),
-                "bg_diaochan.png": (12,  96, 6, 48, 28, 18, 14),
-                "bg_xiaosha.png":  ( 8,  40, 4, 20, 18, 14, 12),
+                "bg_zhenji.png":   (12, 108, 12, 108, 28, 18, 14),
+                "bg_diaochan.png": (12,  96, 12,  96, 28, 18, 14),
+                "bg_xiaosha.png":  ( 8,  40,  8,  40, 18, 14, 12),
             }
 
             def _decimate_and_feather_mascot(im: Image.Image, scols: int, sframes: int,

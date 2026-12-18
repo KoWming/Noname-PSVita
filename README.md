@@ -152,7 +152,7 @@
 - **VitaSDK**（已配置 `$VITASDK`，含 `arm-vita-eabi-gcc`、`vita-mksfoex`、`vita-pack-vpk`）
 - **Rust Nightly**（已安装 `armv7a-none-eabihf` 目标）
 - **CMake 3.16+**、**GCC / Clang**、**ffmpeg**
-- **Python 3.10+**（`pip install pillow fonttools brotli`）
+- **Python 3.10+**（`pip install pillow fonttools brotli lz4`）
 
 ### 一键完整构建流程
 ```bash
