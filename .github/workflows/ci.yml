@@ -1,0 +1,141 @@
+name: CI — Desktop Build & C11 Sanitizer Checks
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+  pull_request:
+    branches: [main, master]
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-and-sanitizers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Nightly + armv7a-none-eabihf target
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: armv7a-none-eabihf
+
+      - name: Fetch pinned pocketjs & apply PS Vita patch
+        run: |
+          set -euo pipefail
+          mkdir -p upstream
+          git init -q upstream/pocketjs
+          git -C upstream/pocketjs remote add origin https://github.com/pocket-nexus/pocketjs.git
+          git -C upstream/pocketjs fetch --depth 1 origin 046a899954af43b4e2f81e86e5edea4e037bca1f
+          git -C upstream/pocketjs checkout -q FETCH_HEAD
+          git -C upstream/pocketjs apply ../../port/patches/pocketjs-vita.patch
+
+      - name: Cache Rust builds (noname-pocket-core)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/noname-pocket-core
+
+      - name: Verify Python scripts syntax
+        run: python3 -m py_compile port/scripts/*.py
+
+      - name: Build Rust pocketjs-core (Host + ARMv7 Cortex-A9 NEON)
+        run: |
+          set -euo pipefail
+          (cd crates/noname-pocket-core && cargo build --release)
+          (cd crates/noname-pocket-core && cargo build --release --target armv7a-none-eabihf)
+
+      - name: Build Desktop noname_vita (0 C warnings check)
+        run: |
+          set -euo pipefail
+          cmake -S port -B port/build-desktop -DNN_DESKTOP=ON
+          cmake --build port/build-desktop -j"$(nproc)"
+          ./port/build-desktop/noname_vita --app-root port --demo-ui --frames 10 --shot /tmp/ci_demo.ppm
+
+      - name: Run C11 ASan/UBSan GXM LiveArea recovery & RFC 6455 WebSocket tests
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
+            -DNN_VITA2D_GXM_WRAP_TEST=1 \
+            -Iport/tests/vita2d_gxm_stubs -Iport/runtime \
+            port/tests/test_vita2d_gxm_recovery.c \
+            port/runtime/render_vita2d.c port/runtime/nn_profile.c \
+            -Wl,--wrap=sceGxmBeginScene -Wl,--wrap=sceGxmEndScene -Wl,--wrap=sceGxmDisplayQueueAddEntry \
+            -lm -o /tmp/test_gxm_recovery
+          /tmp/test_gxm_recovery
+
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
+            -Iport/runtime -Iport/third_party \
+            port/tests/test_ws_client.c port/runtime/nn_ws.c \
+            -lpthread -o /tmp/test_ws_client
+
+          python3 - << 'EOF' &
+          import socket, hashlib, base64, struct, threading
+          GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+          def rx(c, n):
+              b = b""
+              while len(b) < n:
+                  d = c.recv(n - len(b))
+                  if not d: return None
+                  b += d
+              return b
+          def tx(c, op, p, fin=1):
+              b0 = (0x80 if fin else 0) | (op & 0xf)
+              n = len(p)
+              hdr = struct.pack("!BB", b0, n) if n < 126 else struct.pack("!BBH", b0, 126, n)
+              c.sendall(hdr + p)
+          def handle(c):
+              try:
+                  req = b""
+                  while b"\r\n\r\n" not in req:
+                      d = c.recv(4096)
+                      if not d: return
+                      req += d
+                  key = [l.split(":",1)[1].strip() for l in req.decode("latin1").split("\r\n") if l.lower().startswith("sec-websocket-key:")][0]
+                  acc = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
+                  c.sendall(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {acc}\r\n\r\n".encode())
+                  while True:
+                      h = rx(c, 2)
+                      if not h: break
+                      op, m, ln = h[0] & 0xf, (h[1] & 0x80) != 0, h[1] & 0x7f
+                      if ln == 126: ln = struct.unpack("!H", rx(c, 2))[0]
+                      elif ln == 127: ln = struct.unpack("!Q", rx(c, 8))[0]
+                      mask = rx(c, 4) if m else b"\0\0\0\0"
+                      data = bytearray(rx(c, ln) or b"")
+                      if m:
+                          for i in range(len(data)): data[i] ^= mask[i & 3]
+                      if op == 8: tx(c, 8, bytes(data[:2]) if len(data) >= 2 else struct.pack("!H", 1000)); break
+                      elif op == 9: tx(c, 10, bytes(data))
+                      elif op in (1, 2):
+                          if bytes(data) == b"PING_AND_FRAG":
+                              tx(c, 9, b"hi"); tx(c, 1, b"FRAG_HELLO_", fin=0); tx(c, 0, b"NONAME_VITA", fin=1)
+                          else:
+                              tx(c, op, bytes(data))
+              finally:
+                  c.close()
+          s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+          s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          s.bind(("127.0.0.1", 0))
+          port = s.getsockname()[1]
+          s.listen(4)
+          open("/tmp/ci_ws_port", "w").write(str(port))
+          s.settimeout(20)
+          try:
+              c, _ = s.accept()
+              handle(c)
+          except socket.timeout:
+              pass
+          EOF
+          SRV_PID=$!
+          for _ in $(seq 1 30); do [ -s /tmp/ci_ws_port ] && break; sleep 0.1; done
+          /tmp/test_ws_client "$(cat /tmp/ci_ws_port)"
+          wait $SRV_PID || true

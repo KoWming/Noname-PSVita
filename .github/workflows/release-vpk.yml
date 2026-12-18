@@ -1,0 +1,227 @@
+name: Build & Release PS Vita VPK
+
+on:
+  push:
+    branches: [main, master]
+    paths: ["VERSION"]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading 'v' (defaults to VERSION file)"
+        required: false
+        default: ""
+      publish_release:
+        description: "Create/update GitHub Release with the built VPK"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-vpk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version & VPK filename
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
+            VER="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(tr -d '[:space:]' < VERSION)"
+          fi
+          VER="${VER#v}"
+          if ! [[ "${VER}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release version: '${VER}'" >&2
+            exit 1
+          fi
+          printf '%s\n' "${VER}" > VERSION
+          TAG="v${VER}"
+          VPK_NAME="Noname-PSVita-v${VER}.vpk"
+          SHOULD_RELEASE="true"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${{ inputs.publish_release }}" != "true" ]; then
+            SHOULD_RELEASE="false"
+          fi
+          {
+            echo "version=${VER}"
+            echo "tag=${TAG}"
+            echo "vpk_name=${VPK_NAME}"
+            echo "should_release=${SHOULD_RELEASE}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Resolved release: version=${VER}, tag=${TAG}, vpk=${VPK_NAME}, release=${SHOULD_RELEASE}"
+
+      - name: Install build dependencies (CMake, FFmpeg, Python Pillow/fontTools)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ffmpeg unzip python3-pip
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pillow fonttools brotli
+
+      - name: Setup Rust Nightly + armv7a-none-eabihf target
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: armv7a-none-eabihf
+
+      - name: Fetch pinned upstream repositories & apply PS Vita patch
+        run: bash port/scripts/fetch_upstream.sh
+
+      - name: Cache Rust builds (noname-ts-packer)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/noname-ts-packer
+
+      - name: Cache Rust builds (noname-pocket-core)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/noname-pocket-core
+
+      - name: Build HD asset packs, bake GXM BC3 .gxt & stage dynamic skins PAK
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path crates/noname-ts-packer/Cargo.toml
+          python3 port/scripts/build_core_pak.py
+          python3 port/scripts/build_phase3_assets.py
+          python3 port/scripts/bake_ui_art_gxt.py
+          mkdir -p build/packs_ext
+          cp port/assets/packs_ext/dlc_dynamic_skins.pak build/packs_ext/dlc_dynamic_skins.pak
+          ls -lh build/packs/ build/packs_ext/
+
+      - name: Build Rust pocketjs-core staticlibs (Host + ARMv7 Cortex-A9 NEON)
+        run: |
+          set -euo pipefail
+          (cd crates/noname-pocket-core && cargo build --release)
+          (cd crates/noname-pocket-core && cargo build --release --target armv7a-none-eabihf)
+
+      - name: Build Desktop host & run C11 ASan/UBSan + mode regression checks
+        run: |
+          set -euo pipefail
+          cmake -S port -B port/build-desktop -DNN_DESKTOP=ON
+          cmake --build port/build-desktop -j"$(nproc)"
+
+          # C11 ASan/UBSan GXM LiveArea pause/resume & MMU recovery test (111 checks)
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
+            -DNN_VITA2D_GXM_WRAP_TEST=1 \
+            -Iport/tests/vita2d_gxm_stubs -Iport/runtime \
+            port/tests/test_vita2d_gxm_recovery.c \
+            port/runtime/render_vita2d.c port/runtime/nn_profile.c \
+            -Wl,--wrap=sceGxmBeginScene -Wl,--wrap=sceGxmEndScene -Wl,--wrap=sceGxmDisplayQueueAddEntry \
+            -lm -o /tmp/test_gxm_recovery
+          /tmp/test_gxm_recovery
+
+          # Desktop end-to-end verification (Chess / Tafang / Stone / Connect / Audio PAK)
+          ./port/build-desktop/noname_vita --app-root port --data-root build \
+            --frames 3500 --sim-ms 16.67 --test-js "${GITHUB_WORKSPACE}/port/tests/test_phase12_complete_modes_ws.js"
+          rm -rf build/saves build/bc /tmp/p12_*.ppm
+
+          # Pre-generate portable QuickJS bytecode bundle (bc/qbc_bundle_v2.bin) for instant first-launch boot
+          mkdir -p build/bc build/saves
+          ./port/build-desktop/noname_vita --app-root port --data-root build --frames 45 --sim-ms 16.67
+          rm -rf build/saves
+          ls -lh build/bc/qbc_bundle_v2.bin
+
+      - name: Cross-compile self-contained PS Vita VPK (ATTRIBUTE2=12)
+        env:
+          VPK_NAME: ${{ steps.meta.outputs.vpk_name }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work \
+            -e VPK_NAME="${VPK_NAME}" \
+            vitasdk/vitasdk:latest sh -euxc '
+              export VITASDK="${VITASDK:-/usr/local/vitasdk}"
+              export PATH="$VITASDK/bin:$PATH"
+              rm -rf port/build-vita
+              cmake -S port -B port/build-vita \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
+                -DNN_VPK_NAME="$VPK_NAME"
+              cmake --build port/build-vita --target noname_vita.vpk-vpk -j"$(nproc)"
+              chmod 644 "port/build-vita/${VPK_NAME}"
+              arm-vita-eabi-size port/build-vita/noname_vita
+            '
+
+      - name: Verify VPK integrity, param.sfo & generate SHA-256
+        env:
+          VPK_NAME: ${{ steps.meta.outputs.vpk_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "port/build-vita/${VPK_NAME}" "dist/${VPK_NAME}"
+          unzip -t "dist/${VPK_NAME}" | tail -n 15
+          python3 - << 'EOF'
+          import os, struct, zipfile
+          vpk = os.path.join("dist", os.environ["VPK_NAME"])
+          with zipfile.ZipFile(vpk) as zf:
+              names = set(zf.namelist())
+              assert "eboot.bin" in names, "Missing eboot.bin"
+              assert "bc/qbc_bundle_v2.bin" in names, "Missing pre-seeded bc/qbc_bundle_v2.bin"
+              assert "packs/core_code.pak" in names, "Missing packs/core_code.pak"
+              assert "packs/ui_art.pak" in names, "Missing packs/ui_art.pak"
+              assert "packs/audio.pak" in names, "Missing packs/audio.pak"
+              assert "packs_ext/dlc_dynamic_skins.pak" in names, "Missing packs_ext/dlc_dynamic_skins.pak"
+              vpk_mb = os.path.getsize(vpk) / (1024 * 1024)
+              print(f"Full VPK size: {vpk_mb:.2f} MiB ({len(names)} entries)")
+              assert vpk_mb >= 350.0, f"Unexpectedly small VPK ({vpk_mb:.2f} MiB) — missing HD assets/skins?"
+              sfo = zf.read("sce_sys/param.sfo")
+          magic, ver, key_off, data_off, cnt = struct.unpack_from("<4sIIII", sfo, 0)
+          assert magic == b"\x00PSF", "Invalid param.sfo magic"
+          vals = {}
+          for i in range(cnt):
+              koff, fmt, vlen, vmax, voff = struct.unpack_from("<HHIII", sfo, 20 + i * 16)
+              kend = sfo.index(b"\x00", key_off + koff)
+              k = sfo[key_off + koff:kend].decode("utf-8")
+              raw = sfo[data_off + voff:data_off + voff + vlen]
+              vals[k] = struct.unpack("<I", raw)[0] if fmt == 0x0404 else raw.rstrip(b"\x00").decode("utf-8", "replace")
+          print("param.sfo:", {k: vals.get(k) for k in ("TITLE", "TITLE_ID", "APP_VER", "ATTRIBUTE2")})
+          assert vals.get("TITLE_ID") == "NONA00001"
+          assert vals.get("ATTRIBUTE2") == 12
+          EOF
+          (cd dist && sha256sum "${VPK_NAME}" > "${VPK_NAME}.sha256")
+          ls -lh dist/
+          cat "dist/${VPK_NAME}.sha256"
+
+      - name: Upload VPK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.vpk_name }}
+          path: |
+            dist/${{ steps.meta.outputs.vpk_name }}
+            dist/${{ steps.meta.outputs.vpk_name }}.sha256
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Noname PS Vita ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## 无名杀 PS Vita 自包含安装包 `${{ steps.meta.outputs.tag }}`
+
+            - **安装包文件名**：`${{ steps.meta.outputs.vpk_name }}`（全量单包自包含：上游 11 模式核心代码、3,016 高清立绘 + 1,722 高清静皮 + 87 套 60 FPS 实时动皮/灵宠、288 十周年水墨牌面、27 张点对点桌布、66 套高清战斗 VFX、9,941 条全量语音/BGM、预置字节码缓存 `bc/qbc_bundle_v2.bin` 与 4 页共享中文字体图集，安装即玩）
+            - **Title ID**：`NONA00001`（扩展内存模式 `ATTRIBUTE2=12`）
+            - **上游项目**：[libnoname/noname](https://github.com/libnoname/noname)（v1.11.7）、[pocket-nexus/pocketjs](https://github.com/pocket-nexus/pocketjs)、[lieren2023/noname-for-dummies](https://github.com/lieren2023/noname-for-dummies)
+            - **AI 辅助移植说明**：本项目的 PS Vita 移植、性能优化与自动化构建工作流由 AI 辅助完成，安装与按键操作说明详见 `README.md`。
+          files: |
+            dist/${{ steps.meta.outputs.vpk_name }}
+            dist/${{ steps.meta.outputs.vpk_name }}.sha256

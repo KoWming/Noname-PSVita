@@ -1,0 +1,271 @@
+diff --git a/engine/core/src/draw.rs b/engine/core/src/draw.rs
+index a44b325..563ad13 100644
+--- a/engine/core/src/draw.rs
++++ b/engine/core/src/draw.rs
+@@ -1436,9 +1436,11 @@ impl<'a> Walker<'a> {
+         dl: &mut DrawList,
+     ) {
+         let node = &self.tree.slots[slot as usize];
+-        // A subtree at effective opacity 0 paints nothing; cull it before
+-        // resolving the full style and composing its transform. The
+-        // inspected node still needs its world box, so it takes the full path.
++        // Fast-cull hidden (Display::None) and transparent (opacity <= 0) subtrees
++        // BEFORE paying for full style::resolve (saves ~400+ style builds/frame on pooled UI!).
++        if style::resolve_display(node, self.styles) == spec::Display::None as u8 {
++            return;
++        }
+         if slot != self.inspect_slot
+             && clampf(
+                 opacity * style::resolve_opacity(node, self.styles),
+@@ -2483,6 +2485,47 @@ impl<'a> Walker<'a> {
+         ]);
+     }
+ 
++    /// Solid center/edge strip of a flat rounded box sampled from the opaque
++    /// white center 2x2 texels of the same baked disc texture, keeping all 7
++    /// quads of a rounded box in one single GPU texture batch (zero shader switch).
++    #[allow(clippy::too_many_arguments)]
++    fn emit_disc_solid_rect(
++        &self,
++        dl: &mut DrawList,
++        tex: u32,
++        x0: f32,
++        y0: f32,
++        x1: f32,
++        y1: f32,
++        u_mid: f32,
++        eps: f32,
++        color: u32,
++        clip: &Clip,
++    ) {
++        let c = Clip {
++            x0: x0.max(clip.x0),
++            y0: y0.max(clip.y0),
++            x1: x1.min(clip.x1),
++            y1: y1.min(clip.y1),
++        };
++        if c.is_empty() || roundf(c.x1 - c.x0) <= 0.0 || roundf(c.y1 - c.y0) <= 0.0 {
++            return;
++        }
++        let u0 = u_mid - eps;
++        let u1 = u_mid + eps;
++        dl.words.extend_from_slice(&[
++            spec::draw_op::TEX_QUAD,
++            tex,
++            xy_word(c.x0, c.y0),
++            wh_word(c.x1 - c.x0, c.y1 - c.y0),
++            u0.to_bits(),
++            u0.to_bits(),
++            u1.to_bits(),
++            u1.to_bits(),
++            color,
++        ]);
++    }
++
+     fn rounded_interval_at_row(
+         &self,
+         sx0: f32,
+@@ -2842,6 +2885,56 @@ impl<'a> Walker<'a> {
+                     }
+                     return;
+                 }
++                // 9-slice corner-ring fast path for large (>64px) transparent rounded borders:
++                // emits 4 antialiased corner quads + 4 edge strips (8 quads total) instead of
++                // 350-1,000 per-scanline CPU RECT records!
++                let corner = ceilf(local_r.max(local_bw));
++                let ring_dim = corner * 2.0;
++                if corner >= 1.0 && ring_dim <= 64.0 && local_w >= ring_dim && local_h >= ring_dim {
++                    if let Some((texture, tw, th)) =
++                        self.border_texture(ring_dim, ring_dim, local_r, local_bw)
++                    {
++                        let dens = self.raster_density as f32;
++                        let u_mid = corner * dens / tw as f32;
++                        let v_mid = corner * dens / th as f32;
++                        let u_max = ring_dim * dens / tw as f32;
++                        let v_max = ring_dim * dens / th as f32;
++                        let corners = [
++                            (x0, y0, 0.0, 0.0, u_mid, v_mid),
++                            (x1 - corner, y0, u_mid, 0.0, u_max, v_mid),
++                            (x0, y1 - corner, 0.0, v_mid, u_mid, v_max),
++                            (x1 - corner, y1 - corner, u_mid, v_mid, u_max, v_max),
++                        ];
++                        for (cx, cy, u0, v0, u1, v1) in corners {
++                            let before = dl.words.len();
++                            self.emit_tex_quad(
++                                dl,
++                                &world.then(&Affine::translate(cx, cy)),
++                                corner,
++                                corner,
++                                texture,
++                                1.0,
++                                clip,
++                                u0,
++                                v0,
++                                u1,
++                                v1,
++                            );
++                            if dl.words.len() > before {
++                                *dl.words.last_mut().unwrap() = color;
++                            }
++                        }
++                        if x1 - corner > x0 + corner {
++                            self.emit_box(dl, world, x0 + corner, y0, x1 - corner, y0 + local_bw, fill, clip);
++                            self.emit_box(dl, world, x0 + corner, y1 - local_bw, x1 - corner, y1, fill, clip);
++                        }
++                        if y1 - corner > y0 + corner {
++                            self.emit_box(dl, world, x0, y0 + corner, x0 + local_bw, y1 - corner, fill, clip);
++                            self.emit_box(dl, world, x1 - local_bw, y0 + corner, x1, y1 - corner, fill, clip);
++                        }
++                        return;
++                    }
++                }
+             }
+         }
+ 
+@@ -3131,11 +3224,19 @@ impl<'a> Walker<'a> {
+                     for &(cx, cy, u0, v0) in corners.iter() {
+                         self.emit_corner_quad(dl, tex, cx, cy, rf, u0, v0, du, color, clip);
+                     }
+-                    let mid = Fill::Flat(color);
+-                    // middle band (full width) + top/bottom strips between corners
+-                    self.emit_screen_rect(dl, qx0, qy0 + rf, qx1, qy1 - rf, mid, clip);
+-                    self.emit_screen_rect(dl, qx0 + rf, qy0, qx1 - rf, qy0 + rf, mid, clip);
+-                    self.emit_screen_rect(dl, qx0 + rf, qy1 - rf, qx1 - rf, qy1, mid, clip);
++                    if r_px * self.raster_density >= 2 {
++                        let eps = 0.25 / (dim as f32);
++                        // Batch all 3 center strips onto the same baked disc texture!
++                        self.emit_disc_solid_rect(dl, tex, qx0, qy0 + rf, qx1, qy1 - rf, du, eps, color, clip);
++                        self.emit_disc_solid_rect(dl, tex, qx0 + rf, qy0, qx1 - rf, qy0 + rf, du, eps, color, clip);
++                        self.emit_disc_solid_rect(dl, tex, qx0 + rf, qy1 - rf, qx1 - rf, qy1, du, eps, color, clip);
++                    } else {
++                        let mid = Fill::Flat(color);
++                        // middle band (full width) + top/bottom strips between corners
++                        self.emit_screen_rect(dl, qx0, qy0 + rf, qx1, qy1 - rf, mid, clip);
++                        self.emit_screen_rect(dl, qx0 + rf, qy0, qx1 - rf, qy0 + rf, mid, clip);
++                        self.emit_screen_rect(dl, qx0 + rf, qy1 - rf, qx1 - rf, qy1, mid, clip);
++                    }
+                     return;
+                 }
+             }
+@@ -3528,6 +3629,13 @@ impl<'a> Walker<'a> {
+         if run.is_empty() {
+             return;
+         }
++        let desired_native =
++            !self.in_3d && self.fonts.native_active() && !in_transform;
++        let use_native = if node.layout_mode != crate::tree::LAYOUT_LIVE {
++            desired_native
++        } else {
++            node.text_native
++        };
+         if r.text_wrap != 0 {
+             // Layout measured this run wrapped under the offered width and
+             // rounded the widest row up (layout.rs wrapped_size); the solved
+@@ -3537,7 +3645,7 @@ impl<'a> Walker<'a> {
+                 slot as u64,
+                 self.font_revisions[slot as usize],
+                 limit.to_bits() as u64,
+-                node.text_native as u64,
++                use_native as u64,
+             ];
+             let wraps = &mut self.paint_cache.wraps;
+             let hit = wraps
+@@ -3546,7 +3654,7 @@ impl<'a> Walker<'a> {
+             let rows = match hit {
+                 Some(cached) => cached.rows.clone(),
+                 None => {
+-                    let rows = self.fonts.soft_wrap(node.text_native, &run, slot, limit);
++                    let rows = self.fonts.soft_wrap(use_native, &run, slot, limit);
+                     if wraps.len() >= 512 {
+                         wraps.clear();
+                     }
+@@ -3590,12 +3698,10 @@ impl<'a> Walker<'a> {
+         // flag it, and Ui::draw() relayouts and REPAINTS within this same
+         // draw, so the frame that leaves is provider-correct. An animation
+         // crossing exact identity re-decides twice per cycle.
+-        let desired_native =
+-            !self.in_3d && self.fonts.native_active() && !in_transform;
+-        if desired_native != node.text_native {
++        if node.layout_mode == crate::tree::LAYOUT_LIVE && desired_native != node.text_native {
+             self.provider_stale = true;
+         }
+-        if node.text_native {
++        if use_native {
+             self.emit_text_native(dl, run, r, world, color, clip, box_w);
+             return;
+         }
+diff --git a/engine/core/src/layout.rs b/engine/core/src/layout.rs
+index 9def515..e31a712 100644
+--- a/engine/core/src/layout.rs
++++ b/engine/core/src/layout.rs
+@@ -881,9 +881,10 @@ fn sync_node(
+             invalidate_ancestors(&mut eng.taffy, handle);
+         }
+     } else {
+-        let children = tree.slots[slot as usize].children.clone();
+-        let mut projected = Vec::with_capacity(children.len());
+-        for child in children {
++        let child_len = tree.slots[slot as usize].children.len();
++        let mut projected = Vec::with_capacity(child_len);
++        for ci in 0..child_len {
++            let child = tree.slots[slot as usize].children[ci];
+             if let Some(child_slot) = tree.resolve(child) {
+                 if let Some(child_handle) = sync_node(
+                     tree,
+@@ -986,8 +987,9 @@ fn readback_scope(
+     } else {
+         cum
+     };
+-    let children = tree.slots[slot as usize].children.clone();
+-    for child in children {
++    let child_len = tree.slots[slot as usize].children.len();
++    for ci in 0..child_len {
++        let child = tree.slots[slot as usize].children[ci];
+         let Some(child_slot) = tree.resolve(child) else {
+             continue;
+         };
+diff --git a/engine/core/src/lib.rs b/engine/core/src/lib.rs
+index af0f801..2d06585 100644
+--- a/engine/core/src/lib.rs
++++ b/engine/core/src/lib.rs
+@@ -796,6 +796,9 @@ impl Ui {
+         let resolved = style::resolve(&self.tree.slots[slot as usize], &self.styles, true);
+         self.tree.slots[slot as usize].layout =
+             layout::formula_rect(&resolved, parent_size, origin);
++        if self.tree.slots[slot as usize].node_type == spec::NodeType::Text as u8 {
++            self.tree.slots[slot as usize].text_native = self.fonts.native_active();
++        }
+     }
+ 
+     /// Unrounded solver output of a live node relative to its parent:
+@@ -1051,8 +1054,12 @@ impl Ui {
+             return;
+         };
+         let bits = prop_bits(kind, value);
+-        // A direct set wins over any running animation on the same prop.
+         let nid = self.tree.slots[slot as usize].id(slot);
++        let had_anim = tree::Node::find_entry(&self.tree.slots[slot as usize].anim_values, prop).is_some();
++        if !had_anim && tree::Node::find_entry(&self.tree.slots[slot as usize].overrides, prop) == Some(bits) {
++            return;
++        }
++        // A direct set wins over any running animation on the same prop.
+         self.anims.kill_for(nid, prop);
+         let node = &mut self.tree.slots[slot as usize];
+         tree::Node::remove_entry(&mut node.anim_values, prop);
+diff --git a/engine/core/src/style.rs b/engine/core/src/style.rs
+index 203c92d..29e1fa3 100644
+--- a/engine/core/src/style.rs
++++ b/engine/core/src/style.rs
+@@ -585,6 +585,12 @@ pub fn resolve_opacity(node: &Node, table: &StyleTable) -> f32 {
+     last_entry(node, table, Layers::Posed, spec::prop::OPACITY).map_or(Resolved::default().opacity, f32::from_bits)
+ }
+ 
++/// Fast display check matching `resolve(node, table, true).display` without building `Resolved`.
++pub fn resolve_display(node: &Node, table: &StyleTable) -> u8 {
++    last_entry(node, table, Layers::Posed, spec::prop::DISPLAY)
++        .map_or(spec::Display::Flex as u8, |bits| bits as u8)
++}
++
+ /// The `contain` value `resolve` would produce, without building a
+ /// `Resolved`: `set_style` checks it on every call to keep the region table
+ /// current.

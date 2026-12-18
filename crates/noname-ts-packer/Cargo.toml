@@ -1,0 +1,8 @@
+[package]
+name = "noname-ts-packer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+oxc = { version = "0.75", features = ["semantic", "transformer", "codegen"] }
+oxc-browserslist = "=2.0.1"

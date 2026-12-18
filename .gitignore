@@ -1,0 +1,44 @@
+# Build & packaging outputs
+build*/
+port/build*/
+crates/*/target/
+target/
+dist/
+data/
+*.vpk
+*.vpk.sha256
+*.self
+*.velf
+*.bin
+*.so
+*.qbc
+*.ppm
+
+# Upstream third-party clones (reproduced via port/scripts/fetch_upstream.sh)
+upstream/
+
+# Local archives & backups
+Noname-vita_backup_*.zip
+*.zip
+
+# Python / Node caches
+__pycache__/
+*.pyc
+node_modules/
+.pnpm-store/
+
+# Generated headers & caches
+port/app/js_includes.h
+port/app/game_scripts.h
+jsbc.bin
+
+# OS / Editor junk
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+*.swp
+*.tmp
+*.bak
+*.log
+*~

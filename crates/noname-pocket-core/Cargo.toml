@@ -1,0 +1,24 @@
+[package]
+name = "noname-pocket-core"
+version = "0.1.0"
+edition = "2021"
+description = "Scheme A C-ABI staticlib bridge wrapping pocketjs-core (Taffy + animations + DrawList) for Noname PS Vita"
+
+[lib]
+name = "noname_pocket_core"
+crate-type = ["staticlib"]
+
+[dependencies]
+pocketjs-core = { path = "../../upstream/pocketjs/engine/core", default-features = false }
+pocket-drivers = { path = "../../upstream/pocketjs/engine/drivers", default-features = false }
+pocket-render = { path = "../../upstream/pocketjs/engine/render", default-features = false }
+pocket-spec = { path = "../../upstream/pocketjs/engine/spec", default-features = false }
+
+[target.'cfg(not(target_arch = "arm"))'.dependencies]
+ab_glyph = { version = "0.2.32", default-features = false, features = ["libm"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+panic = "abort"
+codegen-units = 1
