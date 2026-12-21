@@ -93,9 +93,10 @@ def stage_core(src_core: str, ts_out: str, stage_dir: str, includes: list[str]) 
                 f.write("\n".join(lines) + "\n")
             print(f"build_core_pak: expanded import.meta.glob in character/offline/skill/index.js ({len(sibs)} modules)")
 
-    # Patch mode/single.js so Single 1v1 (`normal` / `changban` / `dianjiang`) strictly respects
-    # the user's enabled character packs (`lib.config.characters`, e.g. SP / 神将 / unchecked standard)
-    # instead of hardcoding the fixed 37-hero `characterSingle` roster with untranslated IDs!
+    # Patch mode/single.js so Single 1v1 (`normal` / `changban` / `dianjiang` / `wuxianhuoli`) strictly respects
+    # BOTH the user's enabled character packs (`lib.config.characters`) AND enabled card packs (`lib.config.cards`),
+    # instead of forcing the tiny 37-hero roster or 52-card fixed `singlePile` (which omits 青龙偃月刀/雌雄双股剑/
+    # 五谷丰登/闪电/木牛流马/酒/火攻/朱雀羽扇/古锭刀/藤甲/白银狮子)!
     single_js = os.path.join(stage_dir, "mode", "single.js")
     if os.path.isfile(single_js):
         with open(single_js, "r", encoding="utf-8") as f:
@@ -191,14 +192,44 @@ def stage_core(src_core: str, ts_out: str, stage_dir: str, includes: list[str]) 
 \t\t\t\t\t}
 \t\t\t\t\tlist.push(i);
 \t\t\t\t}"""
+        old_normal_pile = """\t\tif (_status.mode == "normal") {
+\t\t\tlib.card.list = lib.singlePile.slice(0);
+\t\t\tgame.fixedPile = true;"""
+        new_normal_pile = """\t\tif (_status.mode == "normal") {
+\t\t\tif (!Array.isArray(lib.card.list) || lib.card.list.length < 20) {
+\t\t\t\tlib.card.list = lib.singlePile.slice(0);
+\t\t\t}"""
+        old_cb_strip = """\t\t\tfor (var i = 0; i < lib.card.list.length; i++) {
+\t\t\t\tvar card = lib.card.list[i];
+\t\t\t\tif (card[2] == "muniu" || card[2] == "shandian" || (card[2] == "tengjia" && card[0] == "club") || (card[2] == "wuxie" && card[0] == "diamond" && card[1] == 12)) {
+\t\t\t\t\tlib.card.list.splice(i--, 1);
+\t\t\t\t}
+\t\t\t}"""
+        new_cb_strip = """\t\t\t// Honor full enabled card packs in changban (keeps muniu/shandian/tengjia/wuxie)"""
+        old_wx_pile = """\t\t\tlib.card.list = lib.singlePile_wuxianhuoli.slice(0);
+\t\t\tgame.fixedPile = true;"""
+        new_wx_pile = """\t\t\tif (!Array.isArray(lib.card.list) || lib.card.list.length < 20) {
+\t\t\t\tlib.card.list = lib.singlePile_wuxianhuoli.slice(0);
+\t\t\t}"""
         assert old_reinit in stxt, "single.js onreinit anchor missing"
         assert old_normal in stxt, "single.js normal anchor missing"
         assert old_cb in stxt, "single.js changban anchor missing"
         assert old_dj in stxt, "single.js dianjiang anchor missing"
-        stxt = stxt.replace(old_reinit, new_reinit, 1).replace(old_normal, new_normal, 1).replace(old_cb, new_cb, 1).replace(old_dj, new_dj, 1)
+        assert old_normal_pile in stxt, "single.js normal card pile anchor missing"
+        assert old_cb_strip in stxt, "single.js changban card strip anchor missing"
+        assert old_wx_pile in stxt, "single.js wuxianhuoli card pile anchor missing"
+        stxt = (
+            stxt.replace(old_reinit, new_reinit, 1)
+            .replace(old_normal, new_normal, 1)
+            .replace(old_cb, new_cb, 1)
+            .replace(old_dj, new_dj, 1)
+            .replace(old_normal_pile, new_normal_pile, 1)
+            .replace(old_cb_strip, new_cb_strip, 1)
+            .replace(old_wx_pile, new_wx_pile, 1)
+        )
         with open(single_js, "w", encoding="utf-8") as f:
             f.write(stxt)
-        print("build_core_pak: patched mode/single.js (1v1/changban/dianjiang now strictly honor enabled character packs)")
+        print("build_core_pak: patched mode/single.js (1v1/changban/dianjiang/wuxianhuoli now strictly honor enabled character & card packs)")
 
     # Build complete canonical Chinese fallback dictionary (`assets/all_translate.json`) across ALL 26 character packs,
     # 10 card packs, and 11 modes so NO hero (e.g. niujin/zhangqiying/zhurong/menghuo/lingcao/beimihu/caiyang) or card

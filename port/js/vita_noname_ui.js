@@ -3028,10 +3028,10 @@
 		{ id: 'online',  label: '1v2 智斗三国' }
 	];
 	var SINGLE_MODES = [
-		{ id: 'normal',      label: '1v1 新1v1 (按已启武将包)', short: '新1v1' },
-		{ id: 'dianjiang',   label: '1v1 点将单挑 (全将池)', short: '点将单挑' },
-		{ id: 'changban',    label: '1v1 血战长坂坡 (按已启将包)', short: '血战长坂坡' },
-		{ id: 'wuxianhuoli', label: '1v1 无限火力 (全将池)', short: '无限火力' }
+		{ id: 'normal',      label: '1v1 新1v1 (按已启将/牌包)', short: '新1v1' },
+		{ id: 'dianjiang',   label: '1v1 点将单挑 (全将/牌池)', short: '点将单挑' },
+		{ id: 'changban',    label: '1v1 血战长坂坡 (按已启将/牌)', short: '血战长坂坡' },
+		{ id: 'wuxianhuoli', label: '1v1 无限火力 (全将/牌池)', short: '无限火力' }
 	];
 	var CHESS_MODES = [
 		{ id: 'combat', label: '自由战棋' },
@@ -3231,6 +3231,9 @@
 	];
 	var dlgGroupFilter = 'all';
 	var dlgFilterActive = false;
+	var dlgCtrlFocus = false;
+	var prevCustomCtrlReady = false;
+	var hasCustomCtrlNow = false;
 
 	// Smooth Hardware-Rounded Warm Dark-Bronze Dialog Panel (`radius: 12`, ZERO 4-corner notched glass!)
 	var dlgBackdrop = makeBox(stage, 0, 0, 960, 544, { bg: 0x66050403, hidden: true, zIndex: 19, hitPass: 1 });
@@ -7838,6 +7841,7 @@
 		activeDlgCount = 0;
 		dlgIsInteractive = false;
 		var isStaticViewDlg = false;
+		var isControlOverDlg = false;
 		if (hasDlgBtns) {
 			var dlgRefKey = isDoubleDraft ? ev : (isConnectRooms ? ui.roombase : activeDialog);
 			if (lastDlgRef !== dlgRefKey) {
@@ -7845,32 +7849,42 @@
 				dlgPage = 0;
 				focusDlgIdx = 0;
 				dlgGroupFilter = 'all';
+				dlgCtrlFocus = false;
+				prevCustomCtrlReady = false;
 			}
 			var rawBtns = rawDlgList;
 			var isCharDlg = (dlgKind === 'double_avatar') ||
 				(rawBtns.length > 0 && typeof rawBtns[0].link === 'string' && !!(lib.character && lib.character[rawBtns[0].link]));
 			var isTafangDlg = (curMode === 'tafang' && rawBtns.length > 0 && rawBtns[0].count !== undefined);
+			var isPaginatedDlg = !!(activeDialog && activeDialog.paginationMap && activeDialog.paginationMap.size > 0);
 			var isFreeCharDlg = !!(isCharDlg && !isTafangDlg && dlgKind !== 'double_avatar' &&
 				(rawBtns.length > 12 || (activeDialog && typeof activeDialog.getCurrentCapt === 'function')));
 			var isLargeFree = isFreeCharDlg;
 			dlgFilterActive = isLargeFree;
 
-			// Static non-interactive display dialog (e.g. 五谷丰登 visible while 无懈可击 asks for a hand card): keep promptBar & hand controls alive!
-			isStaticViewDlg = !!(dlgKind === 'button' && !isCharDlg && !isTafangDlg && ev &&
+			// Static non-interactive display dialog:
+			//   1. `chooseControl` with an open display dialog (e.g. 界左慈 `rehuashen` picking skill while hero dialog stays open!)
+			//   2. 五谷丰登 visible while 无懈可击 asks for a hand card — keep promptBar & action controls alive!
+			isControlOverDlg = !!(ev && ev.name === 'chooseControl' && actionCtrls.length > 0);
+			if (isControlOverDlg && battleZone !== 4) {
+				battleZone = 4;
+				focusCtrlIdx = 0;
+			}
+			isStaticViewDlg = isControlOverDlg || !!(dlgKind === 'button' && !isCharDlg && !isTafangDlg && ev &&
 				(ev.name === 'chooseToUse' || ev.name === 'chooseToRespond' || ev.name === 'chooseCard' || ev.name === 'chooseCardTarget' || ev.type === 'phase') &&
 				!ev.chooseButton);
 			dlgIsInteractive = !isStaticViewDlg;
 
 			// Filter hidden / .nodisplay / brawl _nostart buttons & faction filter in 自由选将 (cached for large free-pick lists!).
-			// CRITICAL: Inside upstream `characterDialog` (`isFreeCharDlg`), upstream's HTML "最近" tab & 10-card DOM pagination
-			// mark 99% of characters as `.nodisplay` / `display:none` — ignore those HTML-only hides so ALL 200..1500+ heroes appear!
+			// CRITICAL: Upstream `characterDialog` (`isFreeCharDlg`) AND `addPagination` dialogs (`isPaginatedDlg`, e.g. 左慈/界左慈 化身)
+			// mark off-page characters `.nodisplay` — ignore those HTML-only hides so ALL Huashen / free-pick heroes appear cleanly!
 			var reuseFilt = isFreeCharDlg && _filtDlgRef === dlgRefKey && _filtRawLen === rawBtns.length && _filtGrp === dlgGroupFilter;
 			if (!reuseFilt) {
 				_filteredDlgBtns = [];
 				for (var fb = 0; fb < rawBtns.length; fb++) {
 					var bNode = rawBtns[fb];
 					if (!bNode) continue;
-					if (!isFreeCharDlg) {
+					if (!isFreeCharDlg && !isPaginatedDlg) {
 						if (bNode.style && bNode.style.display === 'none') continue;
 						if (bNode.classList && bNode.classList.contains('nodisplay')) continue;
 					}
@@ -7908,8 +7922,34 @@
 			lastDlgPageCount = pageCount;
 			if (focusDlgIdx >= pageCount) focusDlgIdx = Math.max(0, pageCount - 1);
 
+			// Detect custom dual dialog+control picker (e.g. classic 左慈 `huashen_cost`: pick hero -> `selectedx` -> pick skill in `event.control`!)
+			hasCustomCtrlNow = false;
+			if (dlgIsInteractive && ev && ev.custom && ev.custom.replace && typeof ev.custom.replace.button === 'function') {
+				var anySelx = false;
+				for (var hx0 = 0; hx0 < _filteredDlgBtns.length; hx0++) {
+					if (_filteredDlgBtns[hx0] && _filteredDlgBtns[hx0].classList && _filteredDlgBtns[hx0].classList.contains('selectedx')) {
+						anySelx = true; break;
+					}
+				}
+				if (anySelx) {
+					for (var hc0 = 0; hc0 < actionCtrls.length; hc0++) {
+						var hln0 = actionCtrls[hc0].node && actionCtrls[hc0].node.link;
+						if (hln0 !== 'cancel2') { hasCustomCtrlNow = true; break; }
+					}
+				}
+			}
+			if (hasCustomCtrlNow && !prevCustomCtrlReady) {
+				dlgCtrlFocus = true;
+				focusCtrlIdx = 0;
+			} else if (!hasCustomCtrlNow) {
+				dlgCtrlFocus = false;
+			}
+			prevCustomCtrlReady = hasCustomCtrlNow;
+
 			var isIdentityMode = !!(lib.config && lib.config.mode === 'identity');
-			var showIdSetting = isCharDlg && !isLargeFree && isIdentityMode && dlgKind === 'button' && rawBtns.length <= 12;
+			// ONLY show `选择身份 / 选择座位` during pre-game identity pick (`!(game.me && game.me.name)`), NEVER in mid-game pickers like 左慈 化身!
+			var showIdSetting = isCharDlg && !isLargeFree && isIdentityMode && dlgKind === 'button' && rawBtns.length <= 12 &&
+				!(game.me && game.me.name);
 			var idDomMap = Object.create(null);
 			var seatDomMap = Object.create(null);
 			var seatsHidden = false;
@@ -7932,7 +7972,8 @@
 						if (tdn.parentNode && tdn.parentNode.style && tdn.parentNode.style.display === 'none') seatsHidden = true;
 					}
 				}
-				showSeatRow = !seatsHidden && pCount > 2 && !(game.me && game.me.identity === 'zhu');
+				if (tdNodes.length === 0) showIdSetting = false;
+				else showSeatRow = !seatsHidden && pCount > 2 && !(game.me && game.me.identity === 'zhu');
 			}
 			var isTextChoiceDlg = !isCharDlg && !showIdSetting && pageCount > 0;
 			if (isTextChoiceDlg) {
@@ -7963,7 +8004,7 @@
 			// Vertically center Choose-Character dialogs (including bottom control buttons `dlgH + 46`) in 544px viewport;
 			// center mid-battle dialogs cleanly in open arena `[12..406]` above hand cards & above promptBar when static!
 			isPreGameCenter = isCharDlg || dlgKind === 'brawl' || dlgKind === 'connect_room' || totalHandCount === 0;
-			var dlgY = isStaticViewDlg
+			var dlgY = (isStaticViewDlg && !isControlOverDlg)
 				? Math.max(16, Math.min(118, Math.round((314 - dlgH) * 0.5)))
 				: (isPreGameCenter
 					? Math.max(24, Math.round((544 - (dlgH + 46)) * 0.5))
@@ -8064,9 +8105,9 @@
 				setPos(db.hpT, cardW - 14, cardH - 20);
 				setPos(db.zoneBadge, cardW - 42, 4);
 
-				var isBSelected = !!(bItem.classList && (bItem.classList.contains('selected') || bItem.classList.contains('active'))) ||
+				var isBSelected = !!(bItem.classList && (bItem.classList.contains('selected') || bItem.classList.contains('selectedx') || bItem.classList.contains('active'))) ||
 					(dlgKind === 'double_avatar' && ev.deciding && Array.isArray(ev.friendlist) && ev.friendlist.indexOf(bItem) >= 0);
-				var isBFoc = dlgIsInteractive && (di2 === focusDlgIdx);
+				var isBFoc = dlgIsInteractive && !dlgCtrlFocus && (di2 === focusDlgIdx);
 				var isTafangCost = (bItem.count !== undefined && bItem.count !== null);
 				var isUnsel = !!(bItem.classList && bItem.classList.contains('unselectable') && !isBSelected);
 				if (isTextChoiceDlg) {
@@ -8354,7 +8395,7 @@
 			promptStr = promptStr ? (promptStr.slice(0, 14) + '：' + clJoined) : clJoined;
 		}
 		if (!promptStr && ev && ev.type === 'phase' && !ev.skill && ev.player === game.me) promptStr = '请选择要使用的牌';
-		var showPromptBar = (!hasDlgBtns || isStaticViewDlg) && !isGuanxing && !isZonePick && !mainMenuOpen && !brawlLobbyActive && !!promptStr && _status.paused;
+		var showPromptBar = (!hasDlgBtns || (isStaticViewDlg && !isControlOverDlg)) && !isGuanxing && !isZonePick && !mainMenuOpen && !brawlLobbyActive && !!promptStr && _status.paused;
 		setVisible(promptBarObj, showPromptBar);
 		timerBarVisible = showPromptBar;
 		if (showPromptBar) {
@@ -8397,8 +8438,12 @@
 					btnSpecs.push({ node: ebNode, label: '结束回合', kind: 'ctrl', disabled: false });
 				}
 			}
+		} else {
+			dlgCtrlFocus = false;
+			prevCustomCtrlReady = false;
+			hasCustomCtrlNow = false;
 		}
-		var ctrlY = (hasDlgBtns && !isStaticViewDlg) ? (dlgOverlayObj._y + dlgOverlayObj._h + 8) : 360;
+		var ctrlY = (hasDlgBtns && (!isStaticViewDlg || isControlOverDlg)) ? (dlgOverlayObj._y + dlgOverlayObj._h + 8) : 360;
 		if (ctrlY > 472) ctrlY = 472;
 		var ctrlGap = btnSpecs.length >= 5 ? 8 : 14;
 		var totalCW = 0;
@@ -8433,7 +8478,7 @@
 				co.node = sp.node; co.kind = sp.kind; co.disabled = !!sp.disabled;
 				var isPrimaryCtrl = (sp.kind === 'ok' || sp.label === '完成' || sp.label === '开始乱斗' || sp.label === '创建房间');
 				var isActiveTab = !!(sp.node && sp.node.classList && sp.node.classList.contains('thundertext'));
-				var isCtrlFoc = (battleZone === 4 && cs === focusCtrlIdx);
+				var isCtrlFoc = ((battleZone === 4 || (dlgIsInteractive && dlgCtrlFocus)) && cs === focusCtrlIdx);
 				var texKey = isPrimaryCtrl ? (sp.disabled ? 'btn_primary_disabled' : 'btn_primary') : 'btn_bg';
 				setImageKey(co.img, texKey, AT(texKey));
 				setBoxColors(co, undefined, isCtrlFoc ? 0xff58e0ff : 0x00000000, isCtrlFoc ? 2 : 0);
@@ -9357,12 +9402,55 @@
 		if (square) { toggleAutoAI(nn); return; }
 		if (activeDlgCount > 0 && dlgIsInteractive) {
 			var dlgLim = Math.max(0, lastDlgPageCount - 1);
+			// Dual dialog+control focus (classic 左慈 `huashen_cost`): once a Huashen hero is picked, let D-Pad/× pick the skill control!
+			if (dlgCtrlFocus && hasCustomCtrlNow) {
+				var dlgVisCtrls = [];
+				for (var dci = 0; dci < MAX_CONTROLS; dci++) {
+					if (ctrlPool[dci]._vis && ctrlPool[dci].node && !ctrlPool[dci].disabled) dlgVisCtrls.push(dci);
+				}
+				if (dlgVisCtrls.length > 0) {
+					var curPosC = dlgVisCtrls.indexOf(focusCtrlIdx);
+					if (curPosC < 0) { focusCtrlIdx = dlgVisCtrls[0]; curPosC = 0; }
+					if (left) { focusCtrlIdx = dlgVisCtrls[(curPosC + dlgVisCtrls.length - 1) % dlgVisCtrls.length]; return; }
+					if (right) { focusCtrlIdx = dlgVisCtrls[(curPosC + 1) % dlgVisCtrls.length]; return; }
+					if (up) { dlgCtrlFocus = false; return; }
+					if (cross) {
+						var dcO = ctrlPool[focusCtrlIdx];
+						if (dcO && dcO.node && !dcO.disabled) {
+							dlgCtrlFocus = false;
+							if (dcO.kind === 'ok') g.__nnClick.ok(dcO.node);
+							else if (dcO.kind === 'cancel') g.__nnClick.cancel(dcO.node);
+							else if (dcO.kind === 'dom_btn') dispatchDomClick(dcO.node, nn);
+							else g.__nnClick.control(dcO.node);
+						}
+						return;
+					}
+					if (circle) {
+						// Unselect currently chosen Huashen hero to return to hero selection
+						for (var uxi = 0; uxi < lastDlgPageCount; uxi++) {
+							var ubn = dlgBtnPool[uxi] && dlgBtnPool[uxi].btnNode;
+							if (ubn && ubn.classList && ubn.classList.contains('selectedx')) {
+								g.__nnClick.button(ubn);
+								break;
+							}
+						}
+						dlgCtrlFocus = false;
+						return;
+					}
+				} else {
+					dlgCtrlFocus = false;
+				}
+			}
 			if (lBtn) { dlgPage = Math.max(0, dlgPage - 1); focusDlgIdx = 0; return; }
 			if (rBtn) { dlgPage++; focusDlgIdx = 0; return; }
 			if (left) { focusDlgIdx = Math.max(0, focusDlgIdx - 1); return; }
 			if (right) { focusDlgIdx = Math.min(dlgLim, focusDlgIdx + 1); return; }
 			if (up) { if (focusDlgIdx >= lastDlgCols) focusDlgIdx -= lastDlgCols; return; }
-			if (down) { if (focusDlgIdx + lastDlgCols <= dlgLim) focusDlgIdx += lastDlgCols; return; }
+			if (down) {
+				if (focusDlgIdx + lastDlgCols <= dlgLim) { focusDlgIdx += lastDlgCols; return; }
+				if (hasCustomCtrlNow) { dlgCtrlFocus = true; focusCtrlIdx = 0; return; }
+				return;
+			}
 			if (cross) {
 				var dEnt = dlgBtnPool[focusDlgIdx];
 				var bn = dEnt && dEnt.btnNode;
@@ -9417,7 +9505,16 @@
 				return;
 			}
 			if (circle) {
-				g.__nnClick.cancel();
+				if (!g.__nnClick.cancel()) {
+					for (var cc0 = 0; cc0 < MAX_CONTROLS; cc0++) {
+						var cco = ctrlPool[cc0];
+						if (cco._vis && cco.node && !cco.disabled &&
+						    (cco.node.link === 'cancel2' || cco.node.link === '返回' || cco.node.link === 'cancel')) {
+							g.__nnClick.control(cco.node);
+							break;
+						}
+					}
+				}
 				return;
 			}
 			return;
@@ -9631,6 +9728,14 @@
 			battleZone = 0;
 			var cancelBtnNow = findConfirmBtn(nn.ui, 'cancel', false);
 			if (cancelBtnNow) { g.__nnClick.cancel(cancelBtnNow); return; }
+			for (var cc1 = 0; cc1 < MAX_CONTROLS; cc1++) {
+				var cco1 = ctrlPool[cc1];
+				if (cco1._vis && cco1.node && !cco1.disabled &&
+				    (cco1.node.link === 'cancel2' || cco1.node.link === '返回' || cco1.node.link === 'cancel')) {
+					g.__nnClick.control(cco1.node);
+					return;
+				}
+			}
 			var evCur2 = nn._status && nn._status.event;
 			if (evCur2 && evCur2.endButton && evCur2.type === 'phase') {
 				var eb2 = (evCur2.endButton.childNodes && evCur2.endButton.childNodes.length > 0) ? evCur2.endButton.childNodes[0] : evCur2.endButton;

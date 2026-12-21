@@ -157,11 +157,12 @@ jobs:
               arm-vita-eabi-size port/build-vita/noname_vita
             '
 
-      - name: Verify VPK integrity, param.sfo & generate SHA-256
+      - name: Optimize VPK for PS Vita 1000 VitaShell, verify integrity & generate SHA-256
         env:
           VPK_NAME: ${{ steps.meta.outputs.vpk_name }}
         run: |
           set -euo pipefail
+          python3 port/scripts/optimize_vpk_zip.py "port/build-vita/${VPK_NAME}"
           mkdir -p dist
           cp "port/build-vita/${VPK_NAME}" "dist/${VPK_NAME}"
           unzip -t "dist/${VPK_NAME}" | tail -n 15
@@ -169,16 +170,22 @@ jobs:
           import os, struct, zipfile
           vpk = os.path.join("dist", os.environ["VPK_NAME"])
           with zipfile.ZipFile(vpk) as zf:
-              names = set(zf.namelist())
+              infos = {i.filename: i for i in zf.infolist()}
+              names = set(infos.keys())
               assert "eboot.bin" in names, "Missing eboot.bin"
               assert "bc/qbc_bundle_v2.bin" in names, "Missing pre-seeded bc/qbc_bundle_v2.bin"
               assert "packs/core_code.pak" in names, "Missing packs/core_code.pak"
               assert "packs/ui_art.pak" in names, "Missing packs/ui_art.pak"
               assert "packs/audio.pak" in names, "Missing packs/audio.pak"
               assert "packs_ext/dlc_dynamic_skins.pak" in names, "Missing packs_ext/dlc_dynamic_skins.pak"
+              for st_nm in ("packs/audio.pak", "packs/ui_art.pak", "packs_ext/dlc_dynamic_skins.pak"):
+                  assert infos[st_nm].compress_type == zipfile.ZIP_STORED, f"{st_nm} must be ZIP_STORED (got {infos[st_nm].compress_type})"
+              assert len(zf.read("sce_sys/livearea/contents/bg0.png")) <= 240 * 1024, "bg0.png exceeds 240 KiB"
+              assert len(zf.read("sce_sys/livearea/contents/startup.png")) <= 32 * 1024, "startup.png exceeds 32 KiB"
+              assert len(zf.read("sce_sys/pic0.png")) <= 250 * 1024, "pic0.png exceeds 250 KiB"
               vpk_mb = os.path.getsize(vpk) / (1024 * 1024)
-              print(f"Full VPK size: {vpk_mb:.2f} MiB ({len(names)} entries)")
-              assert 350.0 <= vpk_mb <= 420.0, f"Unexpected VPK size ({vpk_mb:.2f} MiB) — check LZ4 GXT / HD assets!"
+              print(f"Full VPK size: {vpk_mb:.2f} MiB ({len(names)} entries, huge .pak ZIP_STORED)")
+              assert 360.0 <= vpk_mb <= 460.0, f"Unexpected VPK size ({vpk_mb:.2f} MiB) — check LZ4 GXT / HD assets!"
               # Verify LZ4-compressed full-resolution mascot .gxt headers inside ui_art.pak (prevents 6-col flicker regression!)
               import lz4.block
               ui_pak = zf.read("packs/ui_art.pak")
@@ -245,6 +252,7 @@ jobs:
             ## 无名杀 PS Vita 自包含安装包 `${{ steps.meta.outputs.tag }}`
 
             - **安装包文件名**：`${{ steps.meta.outputs.vpk_name }}`（全量单包自包含：上游 11 模式核心代码、3,016 高清立绘 + 1,722 高清静皮 + 87 套 60 FPS 实时动皮/灵宠、288 十周年水墨牌面、27 张点对点桌布、66 套高清战斗 VFX、9,941 条全量语音/BGM、预置字节码缓存 `bc/qbc_bundle_v2.bin` 与 4 页共享中文字体图集，安装即玩）
+            - **PS Vita 1000 安装优化**：已将大型 `.pak` 改为 `ZIP_STORED` 免 CPU 解压直拷并严格压缩 LiveArea 图标至 `scePromoterUtility` 安全阈值内；若 Vita 1000 `ux0:` 可用空间不足 `1 GB` 或老旧 SD2Vita 出现安装异常，可在电脑端将 `.vpk` 解压为文件夹拷入 `ux0:`，再在 VitaShell 中选中文件夹按 **`△` → `More` → `Install folder`** 实现 3 秒免解压安装。
             - **Title ID**：`NONA00001`（扩展内存模式 `ATTRIBUTE2=12`）
             - **上游项目**：[libnoname/noname](https://github.com/libnoname/noname)（v1.11.7）、[pocket-nexus/pocketjs](https://github.com/pocket-nexus/pocketjs)、[lieren2023/noname-for-dummies](https://github.com/lieren2023/noname-for-dummies)
             - **AI 辅助移植说明**：本项目的 PS Vita 移植、性能优化与自动化构建工作流由 AI 辅助完成，安装与按键操作说明详见 `README.md`。

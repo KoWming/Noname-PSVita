@@ -65,7 +65,8 @@
 
 ### 1. 安装（推荐直接下载 GitHub Release）
 1. 前往本仓库的 **[Releases](../../releases)** 页面，下载最新版本自包含安装包 `Noname-PSVita-vX.Y.Z.vpk`（单包内置全部代码、原画、动皮、字体与语音，无需额外下载数据包）。
-2. 将 `.vpk` 拷贝至 PS Vita（`ux0:`），使用 **VitaShell** 安装；或在 PC 端直接拖入 **Vita3K** 模拟器运行。
+2. 将 `.vpk` 拷贝至 PS Vita（`ux0:`），确保预留至少 `1 GB` 可用空间后使用 **VitaShell** 安装；或在 PC 端直接拖入 **Vita3K** 模拟器运行。
+   - **PS Vita 1000 极速免解压安装法（强烈推荐给空间紧张或老旧 SD2Vita）**：本包已将大型 `.pak` 设为 `ZIP_STORED` 免 CPU 解压并严格控制 LiveArea PNG 体积；若直接安装 `.vpk` 仍受限，可在电脑端用 7-Zip/WinRAR 将 `.vpk` 解压为文件夹拷入 `ux0:`，再在 VitaShell 中选中该文件夹按 **`△` → `More` → `Install folder`**，约 3 秒即可免解压完成安装。
 3. **动态皮肤与自定义扩展**：
    - 87 套实时 60 FPS 动皮与 15 只灵宠已内置在 VPK 中，开箱即用：可在 **菜单 → `武将` → `★ 实时动皮`** 浏览，在 **菜单 → `选项` → `★ 动皮`** 开启自动动皮或切换桌宠。
    - 如需加载额外自定义 `.pak` 扩展包，可放入 `ux0:data/noname/packs/` 自动热挂载。

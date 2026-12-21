@@ -215,6 +215,7 @@ if(NN_IS_VITA)
       -s "${NN_PARAM_SFO}"
       -b "${CMAKE_CURRENT_BINARY_DIR}/noname_vita.self"
       "${NN_VPK_OUT}"
+    COMMAND sh -c "if command -v python3 >/dev/null 2>&1; then python3 \"$1\" \"$2\"; fi" _ "${NN_PORT_ROOT}/scripts/optimize_vpk_zip.py" "${NN_VPK_OUT}"
     DEPENDS "${NN_PARAM_SFO}"
       "${CMAKE_CURRENT_BINARY_DIR}/noname_vita.self"
       noname_vita.self-self
