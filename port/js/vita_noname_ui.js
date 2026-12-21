@@ -32,6 +32,13 @@
 		if (!node || typeof node.dispatchEvent !== 'function') return;
 		var evtName = (nn && nn.lib && nn.lib.config && nn.lib.config.touchscreen) ? 'touchend' : 'click';
 		resetClickFlags(nn);
+		var hasPtrUp = !!(node._listeners && node._listeners.pointerup && node._listeners.pointerup.length > 0);
+		if (hasPtrUp) {
+			var pEv = new Event('pointerup', { bubbles: true, cancelable: true });
+			pEv.isPrimary = true;
+			pEv.button = 0;
+			node.dispatchEvent(pEv);
+		}
 		var domEv = new Event(evtName, { bubbles: true, cancelable: true });
 		if (evtName === 'touchend') {
 			domEv.touches = [];
@@ -2100,14 +2107,15 @@
 	layoutShoushaSeatGeometry(meSeat, getShoushaPlayerRect(0, 8), 'me:8');
 	var meCardBox = meSeat.id;
 
-	// Me-side skill plaques (`x=136..204`, 4px clear of `handPrevBtn` at `x=208`!) + hand/limit indicator
+	// Me-side skill plaques (`x=136..204`, 4px clear of `handPrevBtn` at `x=208`!) — 7 slots so Guozhan dual-general + 亮将/标记/合纵/重铸 never truncate!
+	var MAX_SKILLS = 7;
 	var meSkillPool = [];
 	var hitToSkillIdx = Object.create(null);
-	for (var ski = 0; ski < 5; ski++) {
-		var sb = makeBox(stage, 136, 362 + ski * 28, 68, 26, { bg: 0x01000000, radius: 4, borderColor: 0x00000000, borderWidth: 0, hidden: true, zIndex: 14, clip: 1 });
-		var sbImg = makeImage(sb, 0, 0, 68, 26, { tex: AT('skill_btn') });
-		var sbGlow = makeImage(sb, -4, -3, 76, 32, { hidden: true, tex: AT('glow_gold_btn') });
-		var sbT = makeText(sb, 2, 5, 64, 16, '', 1, 0xffffffff, 1);
+	for (var ski = 0; ski < MAX_SKILLS; ski++) {
+		var sb = makeBox(stage, 136, 336 + ski * 24, 68, 22, { bg: 0x01000000, radius: 4, borderColor: 0x00000000, borderWidth: 0, hidden: true, zIndex: 14, clip: 1 });
+		var sbImg = makeImage(sb, 0, 0, 68, 22, { tex: AT('skill_btn') });
+		var sbGlow = makeImage(sb, -4, -3, 76, 28, { hidden: true, tex: AT('glow_gold_btn') });
+		var sbT = makeText(sb, 2, 3, 64, 16, '', 1, 0xffffffff, 1);
 		meSkillPool.push({ id: sb, _vis: 0, _bc: 0x00000000, _bw: 0, img: sbImg, glow: sbGlow, t: sbT, ctrlNode: null, isActive: false });
 		hitToSkillIdx[sb] = ski;
 	}
@@ -2151,8 +2159,8 @@
 	// 15s countdown bar rendered directly in emitFxOverlay (0 Taffy relayouts per frame!)
 	var timerBarVisible = false;
 
-	// Ornate Action Controls (`确定` = btn_primary, `结束/取消` = btn_side, up to 6 controls; zIndex 21 sits bright ABOVE dlgBackdrop 19!)
-	var MAX_CONTROLS = 6;
+	// Ornate Action Controls (`确定` = btn_primary, `结束/取消` = btn_side, up to 8 controls; zIndex 21 sits bright ABOVE dlgBackdrop 19!)
+	var MAX_CONTROLS = 8;
 	var ctrlPool = [];
 	var hitToCtrlIdx = Object.create(null);
 	for (var ci = 0; ci < MAX_CONTROLS; ci++) {
@@ -3227,13 +3235,16 @@
 		{ id: 'wu',   label: '吴',   bg: 0xee227544 },
 		{ id: 'qun',  label: '群',   bg: 0xee8a7322 },
 		{ id: 'shen', label: '神',   bg: 0xee7840a0 },
-		{ id: 'jin',  label: '晋',   bg: 0xee6a388c }
+		{ id: 'jin',  label: '晋',   bg: 0xee6a388c },
+		{ id: 'ye',   label: '野',   bg: 0xee74325c }
 	];
 	var dlgGroupFilter = 'all';
 	var dlgFilterActive = false;
 	var dlgCtrlFocus = false;
 	var prevCustomCtrlReady = false;
 	var hasCustomCtrlNow = false;
+	var dlgTargetPickActive = false;
+	var dlgTargetPickFocus = false;
 
 	// Smooth Hardware-Rounded Warm Dark-Bronze Dialog Panel (`radius: 12`, ZERO 4-corner notched glass!)
 	var dlgBackdrop = makeBox(stage, 0, 0, 960, 544, { bg: 0x66050403, hidden: true, zIndex: 19, hitPass: 1 });
@@ -3255,16 +3266,16 @@
 	var dlgNextObj = { id: dlgNextBtn, _vis: 0 };
 	var dlgTitleT = makeText(dlgOverlay, 106, 7, 448, 24, '选择角色', 3, 0xfffff2d4, 1);
 
-	// Faction filter pills for 自由选将 (>12 generals)
-	var dlgFilterBar = makeBox(dlgOverlay, 19, 31, 622, 22, { bg: 0x00000000, hidden: true, hitPass: 1 });
+	// Faction filter pills for 自由选将 (>12 generals, 8 pills including 晋 & 野心家!)
+	var dlgFilterBar = makeBox(dlgOverlay, 21, 31, 618, 22, { bg: 0x00000000, hidden: true, hitPass: 1 });
 	var dlgFilterBarObj = { id: dlgFilterBar, _vis: 0 };
 	var dlgFilterBtns = [];
 	var hitToDlgFilter = Object.create(null);
 	for (var dfi = 0; dfi < DLG_GROUPS.length; dfi++) {
-		var dfb = makeBox(dlgFilterBar, dfi * 90, 0, 82, 21, {
+		var dfb = makeBox(dlgFilterBar, dfi * 78, 0, 72, 21, {
 			bg: 0xaa1c1814, radius: 4, borderColor: 0x887c7058, borderWidth: 1
 		});
-		var dft = makeText(dfb, 0, 2, 82, 17, DLG_GROUPS[dfi].label, 1, 0xfff4ecd8, 1);
+		var dft = makeText(dfb, 0, 2, 72, 17, DLG_GROUPS[dfi].label, 1, 0xfff4ecd8, 1);
 		dlgFilterBtns.push({ id: dfb, _bg: 0xaa1c1814, _bc: 0x887c7058, _bw: 1, txt: dft, grp: DLG_GROUPS[dfi] });
 		hitToDlgFilter[dfb] = DLG_GROUPS[dfi].id;
 	}
@@ -3281,10 +3292,12 @@
 		var dCard = makeImage(dbtn, 0, 0, 92, 122, { hidden: true });
 		var dFrame = makeImage(dbtn, 0, 0, 92, 122, { hidden: true, tex: AT('camp_shu') });
 		var dRar  = makeImage(dbtn, 18, 92, 26, 23, { hidden: true, tex: AT('rarity_epic') });
+		var dDim = makeBox(dbtn, 0, 0, 92, 122, { bg: 0xaa0b0907, radius: 8, hidden: true, hitPass: 1 });
+		var dDimObj = { id: dDim, _vis: 0, _x: 0, _y: 0, _w: 92, _h: 122 };
 		var dSelTag = makeBox(dbtn, 20, 96, 36, 18, { bg: 0x00000000, hidden: true, hitPass: 1 });
 		makeImage(dSelTag, 0, 0, 36, 18, { tex: AT('tag_crimson') });
-		makeText(dSelTag, 0, 1, 36, 15, '已选', 6, 0xffffffff, 1);
-		var dSelObj = { id: dSelTag, _vis: 0, _x: 20, _y: 96 };
+		var dSelT = makeText(dSelTag, 0, 1, 36, 15, '已选', 6, 0xffffffff, 1);
+		var dSelObj = { id: dSelTag, _vis: 0, _x: 20, _y: 96, t: dSelT };
 		var dHpIco = makeImage(dbtn, 62, 100, 14, 14, { hidden: true, tex: AT('hp_high') });
 		var dHpT   = makeText(dbtn, 76, 100, 14, 14, '', 6, 0xffffffff, 0);
 		dHpT._x = 76; dHpT._y = 100;
@@ -3298,7 +3311,7 @@
 		var dZoneObj = { id: dZoneB, _vis: 0, _x: 50, _y: 4, _w: 38, _h: 18, _bg: 0xdd282018, t: dZoneT };
 		dlgBtnPool.push({
 			id: dbtn, _vis: 0, _x: bx, _y: by, _w: 92, _h: 122, _bg: 0x01000000, _bc: 0x00000000, _bw: 0,
-			glow: dGlow, portImg: dPort, cardImg: dCard, frameImg: dFrame, rarImg: dRar,
+			glow: dGlow, portImg: dPort, cardImg: dCard, frameImg: dFrame, rarImg: dRar, dimObj: dDimObj,
 			selObj: dSelObj, hpIco: dHpIco, hpT: dHpT, nameV: dNameV,
 			cardNum: dCardNum, cardSuit: dCardSuit,
 			txtDot: { id: dTxtDot, _vis: 0, _x: 16, _y: 21, _bg: 0xaa9c8254 },
@@ -3308,10 +3321,12 @@
 		hitToDlgIdx[dbtn] = bi;
 	}
 
-	// Authentic Choose-Character Identity/Seat Setting Rows + Skill Preview Footer (`02_choose_character.png`!)
+	// Authentic Choose-Character Identity/Seat Setting Rows + Skill Preview Footer (`02_choose_character.png` + Guozhan Seat Row!)
 	var dlgSettingBox = makeBox(dlgOverlay, 16, 170, 628, 118, { bg: 0x00000000, hidden: true, hitPass: 1 });
 	var dlgSettingObj = { id: dlgSettingBox, _vis: 0, _x: 16, _y: 170 };
-	makeText(dlgSettingBox, 0, 0, 628, 18, '选择身份', 1, 0xffe4d8bc, 1);
+	var dlgIdRow = makeBox(dlgSettingBox, 0, 0, 628, 46, { bg: 0x00000000, hitPass: 1 });
+	var dlgIdRowObj = { id: dlgIdRow, _vis: 1 };
+	makeText(dlgIdRow, 0, 0, 628, 18, '选择身份', 1, 0xffe4d8bc, 1);
 	var dlgIdOpts = [
 		{ id: 'random', label: '随机' }, { id: 'zhu', label: '主公' },
 		{ id: 'zhong', label: '忠臣' }, { id: 'fan', label: '反贼' }, { id: 'nei', label: '内奸' }
@@ -3319,21 +3334,21 @@
 	var dlgIdBtns = [];
 	var hitToDlgIdOpt = Object.create(null);
 	for (var idi = 0; idi < dlgIdOpts.length; idi++) {
-		var idb = makeBox(dlgSettingBox, 134 + idi * 74, 20, 66, 24, { bg: 0xcc261e17, radius: 12, borderColor: 0x88b49658, borderWidth: 1 });
+		var idb = makeBox(dlgIdRow, 134 + idi * 74, 20, 66, 24, { bg: 0xcc261e17, radius: 12, borderColor: 0x88b49658, borderWidth: 1 });
 		var idbt = makeText(idb, 0, 3, 66, 18, dlgIdOpts[idi].label, 1, 0xfff0ece0, 1);
 		dlgIdBtns.push({ id: idb, _bg: 0xcc261e17, _bc: 0x88b49658, _bw: 1, t: idbt, opt: dlgIdOpts[idi] });
 		hitToDlgIdOpt[idb] = dlgIdOpts[idi].id;
 	}
 	var dlgSeatRow = makeBox(dlgSettingBox, 0, 48, 628, 46, { bg: 0x00000000, hitPass: 1 });
-	var dlgSeatRowObj = { id: dlgSeatRow, _vis: 1 };
+	var dlgSeatRowObj = { id: dlgSeatRow, _vis: 1, _x: 0, _y: 48 };
 	makeText(dlgSeatRow, 0, 0, 628, 18, '选择座位', 0, 0xffe4d8bc, 1);
 	var dlgSeatBtns = [];
 	var hitToDlgSeatOpt = Object.create(null);
-	for (var sbi = 0; sbi < 7; sbi++) {
-		var sb2 = makeBox(dlgSeatRow, 112 + sbi * 58, 20, 50, 22, { bg: 0xcc261e17, radius: 11, borderColor: 0x88b49658, borderWidth: 1 });
-		var sb2t = makeText(sb2, 0, 2, 50, 18, SEAT_CN[sbi + 1], 0, 0xfff0ece0, 1);
-		dlgSeatBtns.push({ id: sb2, _vis: 1, _bg: 0xcc261e17, _bc: 0x88b49658, _bw: 1, t: sb2t, pos: sbi + 2, domNode: null });
-		hitToDlgSeatOpt[sb2] = sbi + 2;
+	for (var sbi = 0; sbi < 8; sbi++) {
+		var sb2 = makeBox(dlgSeatRow, 86 + sbi * 58, 20, 50, 22, { bg: 0xcc261e17, radius: 11, borderColor: 0x88b49658, borderWidth: 1 });
+		var sb2t = makeText(sb2, 0, 2, 50, 18, SEAT_CN[sbi], 0, 0xfff0ece0, 1);
+		dlgSeatBtns.push({ id: sb2, _vis: 1, _x: 86 + sbi * 58, _y: 20, _bg: 0xcc261e17, _bc: 0x88b49658, _bw: 1, t: sb2t, pos: sbi + 1, domNode: null });
+		hitToDlgSeatOpt[sb2] = sbi + 1;
 	}
 	var dlgSkillPrevT = makeText(dlgSettingBox, 20, 96, 494, 20, '', 0, 0xffe8dcc0, 1);
 	var dlgSkillTriImg = makeImage(dlgSettingBox, 520, 96, 18, 18, { tex: AT('ico_triangle') });
@@ -6366,7 +6381,8 @@
 		var maxHp = isFinite(rawMaxHp) ? Math.max(0, rawMaxHp) : 0;
 		var hp = isFinite(rawHp) ? Math.max(0, rawHp) : 0;
 		var hasHalfHp = ((hp % 1) !== 0) || ((maxHp % 1) !== 0);
-		if (maxHp <= 5 && !hasHalfHp) {
+		var isAliveZeroHp = (!isDead && hp <= 0 && maxHp > 0);
+		if (maxHp <= 5 && !hasHalfHp && !isAliveZeroHp) {
 			setVisible(sObj.hpNumObj, false);
 			for (var hi = 0; hi < 5; hi++) {
 				if (hi < maxHp) {
@@ -6380,7 +6396,7 @@
 			setVisible(sObj.hpNumObj, true);
 			var hpStr = hasHalfHp ? (Math.round(hp * 10) / 10) : (hp | 0);
 			var maxHpStr = hasHalfHp ? (Math.round(maxHp * 10) / 10) : (maxHp | 0);
-			setText(sObj.hpNumObj.t, hpStr + '\n/\n' + maxHpStr, hp <= 2 ? 0xffff7868 : 0xff9cf5a4);
+			setText(sObj.hpNumObj.t, hpStr + '\n/\n' + maxHpStr, isAliveZeroHp ? 0xffff5448 : (hp <= 2 ? 0xffff7868 : 0xff9cf5a4));
 		}
 		var hujia = p.hujia | 0;
 		setVisible(sObj.shieldImg, hujia > 0);
@@ -6742,7 +6758,7 @@
 		// Auto-hide expired overlays/callouts (and suppress ALL combat overlays while ANY modal/scroll is open!)
 		var hideCombatFx = isAnyModalOpen();
 		if (skillBannerObj._vis && (skillBannerObj.until <= nowMs || hideCombatFx)) setVisible(skillBannerObj, false);
-		if (turnStartObj._vis && (turnStartObj.until <= nowMs || hideCombatFx || skillBannerObj._vis || _orderingCount > 0)) setVisible(turnStartObj, false);
+		if (turnStartObj._vis && (turnStartObj.until <= nowMs || hideCombatFx || skillBannerObj._vis || _orderingCount > 0 || (activeDlgCount > 0))) setVisible(turnStartObj, false);
 		if (chatBubbleObj._vis && (chatBubbleObj.until <= nowMs || hideCombatFx)) setVisible(chatBubbleObj, false);
 		for (var cli = 0; cli < CALLOUT_CAP; cli++) {
 			if (calloutPool[cli]._vis && (calloutPool[cli].until <= nowMs || hideCombatFx)) setVisible(calloutPool[cli], false);
@@ -7435,7 +7451,7 @@
 		var totalPlayers = Math.min(8, 1 + oppList.length);
 		layoutShoushaSeatGeometry(meSeat, getShoushaPlayerRect(0, totalPlayers), 'me:' + totalPlayers);
 		var hideEmptyTafangMe = (curMode === 'tafang' && (!game.me || !game.me.name));
-		var meFocused = (battleZone === 1 && focusSeatIdx === oppList.length && game.me && game.me.classList &&
+		var meFocused = ((battleZone === 1 || dlgTargetPickFocus) && focusSeatIdx === oppList.length && game.me && game.me.classList &&
 			(game.me.classList.contains('selectable') || game.me.classList.contains('selected')));
 		syncShoushaSeat(meSeat, (connectLobbyActive || hideEmptyTafangMe ? null : game.me), meFocused, nowMs, nn);
 		for (var oi = 0; oi < MAX_OPP_SEATS; oi++) {
@@ -7532,8 +7548,8 @@
 		if (isConnectRooms && ui.createRoomButton && !(ui.createRoomButton.style && ui.createRoomButton.style.display === 'none')) {
 			actionCtrls.push({ node: ui.createRoomButton, label: '创建房间', kind: 'dom_btn' });
 		}
-		// Add passive display names of `game.me`'s own skills below active skill buttons (like `注烈` in `03_battle_shousha.png`!)
-		var dispSkills = skillCtrls.slice(0, 5);
+		// Add passive display names of `game.me`'s own skills below active skill buttons (up to 7 slots so Guozhan dual-general + 亮将/标记/合纵/重铸 never truncate!)
+		var dispSkills = skillCtrls.slice(0, MAX_SKILLS);
 		if (game.me && typeof game.me.getSkills === 'function' && dispSkills.length < 4) {
 			var ownSk = [];
 			try { ownSk = game.me.getSkills(null, false, false) || []; } catch (e) {}
@@ -7546,7 +7562,7 @@
 				if (!dup) dispSkills.push({ node: null, label: oLbl, active: false });
 			}
 		}
-		for (var skSlot = 0; skSlot < 5; skSlot++) {
+		for (var skSlot = 0; skSlot < MAX_SKILLS; skSlot++) {
 			var skO = meSkillPool[skSlot];
 			if (skSlot < dispSkills.length) {
 				var ds = dispSkills[skSlot];
@@ -7835,7 +7851,9 @@
 		}
 		var hasDlgBtns = !isGuanxing && !isZonePick && !brawlLobbyActive && !!(rawDlgList && rawDlgList.length > 0);
 		var isPreGameCenter = false;
-		setVisible(dlgBackdropObj, hasDlgBtns);
+		var isBtnTargetDlg = !!(hasDlgBtns && ev && ev.name === 'chooseButtonTarget' && dlgKind === 'button');
+		dlgTargetPickActive = isBtnTargetDlg;
+		setVisible(dlgBackdropObj, hasDlgBtns && !isBtnTargetDlg);
 		setVisible(dlgOverlayObj, hasDlgBtns);
 		setVisible(autoBannerObj, !!_status.auto && !hideCombatFx && !hasDlgBtns && !connectLobbyActive && !brawlLobbyActive);
 		activeDlgCount = 0;
@@ -7850,6 +7868,7 @@
 				focusDlgIdx = 0;
 				dlgGroupFilter = 'all';
 				dlgCtrlFocus = false;
+				dlgTargetPickFocus = false;
 				prevCustomCtrlReady = false;
 			}
 			var rawBtns = rawDlgList;
@@ -7863,15 +7882,18 @@
 			dlgFilterActive = isLargeFree;
 
 			// Static non-interactive display dialog:
-			//   1. `chooseControl` with an open display dialog (e.g. 界左慈 `rehuashen` picking skill while hero dialog stays open!)
-			//   2. 五谷丰登 visible while 无懈可击 asks for a hand card — keep promptBar & action controls alive!
+			//   1. `chooseControl` with an open display dialog (e.g. 界左慈 `rehuashen`, 知己知彼, 先驱, 军令)
+			//   2. Any non-`chooseButton` event (`chooseBool` e.g. 国战君主替换, `chooseTarget`, `chooseToDiscard`, `chooseCard`, `chooseCardTarget`, `chooseToUse`, `chooseToRespond`, `phase`) displaying reference cards/portraits — keep promptBar, controls & hand/target interaction alive!
 			isControlOverDlg = !!(ev && ev.name === 'chooseControl' && actionCtrls.length > 0);
 			if (isControlOverDlg && battleZone !== 4) {
 				battleZone = 4;
 				focusCtrlIdx = 0;
 			}
-			isStaticViewDlg = isControlOverDlg || !!(dlgKind === 'button' && !isCharDlg && !isTafangDlg && ev &&
-				(ev.name === 'chooseToUse' || ev.name === 'chooseToRespond' || ev.name === 'chooseCard' || ev.name === 'chooseCardTarget' || ev.type === 'phase') &&
+			isStaticViewDlg = isControlOverDlg || !!(dlgKind === 'button' && !isTafangDlg && ev &&
+				ev.name !== 'chooseButton' && ev.name !== 'chooseButtonTarget' &&
+				(ev.name === 'chooseBool' || ev.name === 'chooseTarget' || ev.name === 'chooseToDiscard' ||
+				 ev.name === 'chooseToUse' || ev.name === 'chooseToRespond' || ev.name === 'chooseCard' ||
+				 ev.name === 'chooseCardTarget' || ev.type === 'phase') &&
 				!ev.chooseButton);
 			dlgIsInteractive = !isStaticViewDlg;
 
@@ -7941,15 +7963,15 @@
 			if (hasCustomCtrlNow && !prevCustomCtrlReady) {
 				dlgCtrlFocus = true;
 				focusCtrlIdx = 0;
-			} else if (!hasCustomCtrlNow) {
-				dlgCtrlFocus = false;
 			}
 			prevCustomCtrlReady = hasCustomCtrlNow;
 
 			var isIdentityMode = !!(lib.config && lib.config.mode === 'identity');
-			// ONLY show `选择身份 / 选择座位` during pre-game identity pick (`!(game.me && game.me.name)`), NEVER in mid-game pickers like 左慈 化身!
-			var showIdSetting = isCharDlg && !isLargeFree && isIdentityMode && dlgKind === 'button' && rawBtns.length <= 12 &&
+			var isGuozhanMode = !!(lib.config && lib.config.mode === 'guozhan');
+			// ONLY show `选择身份 / 选择座位` during pre-game pick (`!(game.me && game.me.name)`), NEVER in mid-game pickers like 左慈 化身!
+			var showIdSetting = isCharDlg && !isLargeFree && (isIdentityMode || isGuozhanMode) && dlgKind === 'button' && rawBtns.length <= 12 &&
 				!(game.me && game.me.name);
+			var isGuozhanSeatOnly = false;
 			var idDomMap = Object.create(null);
 			var seatDomMap = Object.create(null);
 			var seatsHidden = false;
@@ -7963,17 +7985,21 @@
 					activeDialog._nnTdCacheLen = contentLen;
 				}
 				var tdNodes = activeDialog._nnTdCache;
+				var idTdCnt = 0;
 				for (var tdi = 0; tdi < tdNodes.length; tdi++) {
 					var tdn = tdNodes[tdi];
 					if (!tdn) continue;
-					if (typeof tdn.link === 'string') idDomMap[tdn.link] = tdn;
+					if (typeof tdn.link === 'string') { idDomMap[tdn.link] = tdn; idTdCnt++; }
 					else if (typeof tdn.link === 'number') {
 						seatDomMap[tdn.link + 1] = tdn;
 						if (tdn.parentNode && tdn.parentNode.style && tdn.parentNode.style.display === 'none') seatsHidden = true;
 					}
 				}
 				if (tdNodes.length === 0) showIdSetting = false;
-				else showSeatRow = !seatsHidden && pCount > 2 && !(game.me && game.me.identity === 'zhu');
+				else {
+					isGuozhanSeatOnly = (isGuozhanMode || idTdCnt === 0);
+					showSeatRow = !seatsHidden && (isGuozhanSeatOnly ? pCount >= 2 : (pCount > 2 && !(game.me && game.me.identity === 'zhu')));
+				}
 			}
 			var isTextChoiceDlg = !isCharDlg && !showIdSetting && pageCount > 0;
 			if (isTextChoiceDlg) {
@@ -7998,23 +8024,27 @@
 			var txtRows = isTextChoiceDlg ? Math.ceil(pageCount / txtCols) : 0;
 			var dlgH = isTextChoiceDlg ? Math.min(368, 48 + txtRows * (txtCols === 1 ? 60 : 64) + 12)
 				: (isLargeFree ? 332
-				: (isIdentity1Row ? (showSeatRow ? 304 : 252)
-				: (isIdentity2Row ? (showSeatRow ? 388 : 342)
+				: (isIdentity1Row ? (isGuozhanSeatOnly ? (showSeatRow ? 256 : 210) : (showSeatRow ? 304 : 252))
+				: (isIdentity2Row ? (isGuozhanSeatOnly ? (showSeatRow ? 344 : 298) : (showSeatRow ? 388 : 342))
 				: (isTwoRowGeneric ? 302 : 194))));
 			// Vertically center Choose-Character dialogs (including bottom control buttons `dlgH + 46`) in 544px viewport;
-			// center mid-battle dialogs cleanly in open arena `[12..406]` above hand cards & above promptBar when static!
+			// keep `chooseButtonTarget` below top opponent seats (`y>=176`) so opponents stay visible & directly tappable!
 			isPreGameCenter = isCharDlg || dlgKind === 'brawl' || dlgKind === 'connect_room' || totalHandCount === 0;
-			var dlgY = (isStaticViewDlg && !isControlOverDlg)
-				? Math.max(16, Math.min(118, Math.round((314 - dlgH) * 0.5)))
-				: (isPreGameCenter
-					? Math.max(24, Math.round((544 - (dlgH + 46)) * 0.5))
-					: Math.max(20, Math.round((412 - (dlgH + 46)) * 0.5)));
+			var dlgY = isBtnTargetDlg
+				? Math.max(176, Math.min(204, 412 - (dlgH + 46)))
+				: ((isStaticViewDlg && !isControlOverDlg)
+					? Math.max(16, Math.min(118, Math.round((314 - dlgH) * 0.5)))
+					: (isPreGameCenter
+						? Math.max(24, Math.round((544 - (dlgH + 46)) * 0.5))
+						: Math.max(20, Math.round((412 - (dlgH + 46)) * 0.5))));
 			setRect(dlgOverlayObj, 150, dlgY, dlgW, dlgH);
 			setVisible(dlgFilterBarObj, isLargeFree);
 			setVisible(dlgSettingObj, showIdSetting);
 			if (showIdSetting) {
 				setPos(dlgSettingObj, 16, isIdentity2Row ? 264 : 170);
-				var skRowY = showSeatRow ? 96 : 50;
+				setVisible(dlgIdRowObj, !isGuozhanSeatOnly);
+				setPos(dlgSeatRowObj, 0, isGuozhanSeatOnly ? 0 : 48);
+				var skRowY = isGuozhanSeatOnly ? (showSeatRow ? 50 : 6) : (showSeatRow ? 96 : 50);
 				setPos(dlgSkillPrevT, 20, skRowY);
 				setPos(dlgSkillTriImg, 520, skRowY);
 				setPos(dlgSkillTriTxt, 542, skRowY + 1);
@@ -8048,13 +8078,28 @@
 			}
 			if (!cap) cap = isCharDlg ? '选择角色' : '请选择';
 			var selCountSuffix = '';
+			var reqBtnN = 1;
 			if (ev && ev.selectButton && ui.selected && Array.isArray(ui.selected.buttons)) {
-				var reqN = Array.isArray(ev.selectButton) ? ev.selectButton[0] : (typeof ev.selectButton === 'number' ? ev.selectButton : 1);
-				if (reqN > 1) selCountSuffix = ' [' + ui.selected.buttons.length + '/' + reqN + ']';
+				reqBtnN = Array.isArray(ev.selectButton) ? ev.selectButton[0] : (typeof ev.selectButton === 'number' ? ev.selectButton : 1);
+				if (reqBtnN > 1) selCountSuffix = ' [' + ui.selected.buttons.length + '/' + reqBtnN + ']';
 			} else if (isDoubleDraft && ev.deciding && Array.isArray(ev.friendlist) && ev.config) {
 				selCountSuffix = ' [' + ev.friendlist.length + '/' + (ev.config.num || 3) + ']';
 			}
-			setText(dlgTitleT, cap.slice(0, 22) + selCountSuffix + (totalPages > 1 ? (' (' + (dlgPage + 1) + '/' + totalPages + ')') : ''));
+			var anyDlgSelectable = false;
+			if (dlgIsInteractive && dlgKind === 'button') {
+				for (var asb = 0; asb < _filteredDlgBtns.length; asb++) {
+					var sbNode = _filteredDlgBtns[asb];
+					if (sbNode && sbNode.classList && sbNode.classList.contains('selectable')) { anyDlgSelectable = true; break; }
+				}
+			}
+			var selBtnsArr = (ui.selected && Array.isArray(ui.selected.buttons)) ? ui.selected.buttons : [];
+			var firstSelPairs = (selBtnsArr.length === 1 && selBtnsArr[0] && Array.isArray(selBtnsArr[0].perfectPairs)) ? selBtnsArr[0].perfectPairs : null;
+			if (isGuozhanMode && isCharDlg && reqBtnN === 2 && selBtnsArr.length === 1 && !isLargeFree) {
+				selCountSuffix += ' · 请选同势力副将';
+			} else if (isBtnTargetDlg && selBtnsArr.length > 0) {
+				selCountSuffix += ' · 请选择目标';
+			}
+			setText(dlgTitleT, cap.slice(0, 20) + selCountSuffix + (totalPages > 1 ? (' (' + (dlgPage + 1) + '/' + totalPages + ')') : ''));
 			setVisible(dlgPrevObj, totalPages > 1);
 			setVisible(dlgNextObj, totalPages > 1);
 			if (totalPages > 1) {
@@ -8099,6 +8144,7 @@
 				setRect(db.frameImg, 0, 0, cardW, cardH);
 				setRect(db.portImg, Math.round(cardW * 0.18), 2, Math.round(cardW * 0.80), cardH - 4);
 				setRect(db.cardImg, 0, 0, cardW, cardH);
+				setRect(db.dimObj, 0, 0, cardW, cardH);
 				setPos(db.rarImg, 18, cardH - 30);
 				setPos(db.selObj, 20, cardH - 26);
 				setPos(db.hpIco, cardW - 28, cardH - 20);
@@ -8107,13 +8153,19 @@
 
 				var isBSelected = !!(bItem.classList && (bItem.classList.contains('selected') || bItem.classList.contains('selectedx') || bItem.classList.contains('active'))) ||
 					(dlgKind === 'double_avatar' && ev.deciding && Array.isArray(ev.friendlist) && ev.friendlist.indexOf(bItem) >= 0);
-				var isBFoc = dlgIsInteractive && !dlgCtrlFocus && (di2 === focusDlgIdx);
+				var isBSelectable = !!(bItem.classList && bItem.classList.contains('selectable'));
+				var isBFoc = dlgIsInteractive && !dlgCtrlFocus && !dlgTargetPickFocus && (di2 === focusDlgIdx);
 				var isTafangCost = (bItem.count !== undefined && bItem.count !== null);
-				var isUnsel = !!(bItem.classList && bItem.classList.contains('unselectable') && !isBSelected);
+				// In upstream Noname (including Guozhan 2-hero selection!), incompatible options lack `.selectable` (not necessarily `.unselectable`)!
+				var isUnsel = !isBSelected && (
+					!!(bItem.classList && bItem.classList.contains('unselectable')) ||
+					(dlgIsInteractive && dlgKind === 'button' && anyDlgSelectable && !isBSelectable)
+				);
 				if (isTextChoiceDlg) {
 					setVisible(db.glow, false);
 					setVisible(db.selObj, false);
-					setBoxColors(db, (isBSelected || isBFoc) ? 0xf23e2d18 : 0xee241d17, isBSelected ? 0xfff8d868 : (isBFoc ? 0xffe4b858 : 0x88b49658), (isBSelected || isBFoc) ? 2 : 1);
+					setVisible(db.dimObj, false);
+					setBoxColors(db, (isBSelected || isBFoc) ? 0xf23e2d18 : (isUnsel ? 0xcc181310 : 0xee241d17), isBSelected ? 0xfff8d868 : (isBFoc ? 0xffe4b858 : 0x88b49658), (isBSelected || isBFoc) ? 2 : 1);
 					setVisible(db.txtDot, true);
 					setPos(db.txtDot, 16, Math.round((cardH - 10) * 0.5));
 					setBoxColors(db.txtDot, (isBSelected || isBFoc) ? 0xffffe278 : 0xaa9c8254);
@@ -8123,10 +8175,24 @@
 					setRect(db.plainT, 6, 36, Math.max(60, cardW - 12), 48);
 					setVisible(db.glow, isBSelected || isBFoc);
 					setVisible(db.selObj, isBSelected);
+					setVisible(db.dimObj, isUnsel);
+					if (isBSelected && db.selObj.t) {
+						var selIdxPos = selBtnsArr.indexOf(bItem);
+						var selLbl = (isCharDlg && reqBtnN === 2 && selIdxPos === 0) ? '主将'
+							: ((isCharDlg && reqBtnN === 2 && selIdxPos === 1) ? '副将' : '已选');
+						setText(db.selObj.t, selLbl);
+					}
 				}
+				var isPerfectMatch = !isTafangCost && !isUnsel && isCharDlg && (
+					(firstSelPairs && firstSelPairs.indexOf(bItem) >= 0) ||
+					(!firstSelPairs && bItem.classList && bItem.classList.contains('glow2'))
+				);
 				if (isTafangCost) {
 					setVisible(db.zoneBadge, true);
 					setText(db.zoneBadge.t, '耗' + bItem.count, isUnsel ? 0xffff8878 : 0xffffe890);
+				} else if (isPerfectMatch) {
+					setVisible(db.zoneBadge, true);
+					setText(db.zoneBadge.t, '珠联', 0xffffe26a);
 				} else {
 					setVisible(db.zoneBadge, false);
 				}
@@ -8237,31 +8303,39 @@
 			}
 
 			if (showIdSetting) {
-				for (var idb2 = 0; idb2 < dlgIdBtns.length; idb2++) {
-					var idObj = dlgIdBtns[idb2];
-					idObj.domNode = idDomMap[idObj.opt.id] || null;
-					var onId = idObj.domNode
-						? !!(idObj.domNode.classList && idObj.domNode.classList.contains('bluebg'))
-						: !!(game.me && idObj.opt.id === game.me.identity);
-					setBoxColors(idObj, onId ? 0xf048341c : 0xcc261e17, onId ? 0xffeec464 : 0x88b49658, 1);
-					setText(idObj.t, idObj.opt.label, onId ? 0xfffff6d8 : 0xffdfd2bc);
+				if (!isGuozhanSeatOnly) {
+					for (var idb2 = 0; idb2 < dlgIdBtns.length; idb2++) {
+						var idObj = dlgIdBtns[idb2];
+						idObj.domNode = idDomMap[idObj.opt.id] || null;
+						var onId = idObj.domNode
+							? !!(idObj.domNode.classList && idObj.domNode.classList.contains('bluebg'))
+							: !!(game.me && idObj.opt.id === game.me.identity);
+						setBoxColors(idObj, onId ? 0xf048341c : 0xcc261e17, onId ? 0xffeec464 : 0x88b49658, 1);
+						setText(idObj.t, idObj.opt.label, onId ? 0xfffff6d8 : 0xffdfd2bc);
+					}
 				}
 				setVisible(dlgSeatRowObj, showSeatRow);
 				if (showSeatRow) {
 					var curSeat = (game.zhu && game.me && get && typeof get.distance === 'function')
 						? (get.distance(game.zhu, game.me, 'absolute') + 1)
 						: ((game.me && game.me.seatNum) ? game.me.seatNum : 2);
+					var seatStartPos = isGuozhanSeatOnly ? 1 : 2;
+					var seatVisCnt = Math.max(0, Math.min(8, pCount - (seatStartPos - 1)));
+					var seatX0 = Math.floor((628 - (seatVisCnt * 50 + Math.max(0, seatVisCnt - 1) * 8)) * 0.5);
+					var seatSlot = 0;
 					for (var sb3 = 0; sb3 < dlgSeatBtns.length; sb3++) {
 						var sObj2 = dlgSeatBtns[sb3];
-						var avail = sObj2.pos <= pCount;
+						var avail = (sObj2.pos >= seatStartPos && sObj2.pos <= pCount);
 						setVisible(sObj2, avail);
 						sObj2.domNode = seatDomMap[sObj2.pos] || null;
 						if (avail) {
+							setPos(sObj2, seatX0 + seatSlot * 58, 20);
+							seatSlot++;
 							var onS = sObj2.domNode
 								? !!(sObj2.domNode.classList && sObj2.domNode.classList.contains('bluebg'))
-								: (sObj2.pos === curSeat);
+								: (!isGuozhanSeatOnly && sObj2.pos === curSeat);
 							setBoxColors(sObj2, onS ? 0xf048341c : 0xcc261e17, onS ? 0xffeec464 : 0x88b49658, 1);
-							setText(sObj2.t, SEAT_CN[sb3 + 1], onS ? 0xfffff6d8 : 0xffdfd2bc);
+							setText(sObj2.t, SEAT_CN[sb3], onS ? 0xfffff6d8 : 0xffdfd2bc);
 						}
 					}
 				}
@@ -8475,7 +8549,7 @@
 				setRect(co, cx, ctrlY, w1, h1);
 				setRect(co.img, 0, 0, w1, h1);
 				setRect(co.t, 0, sp.kind === 'ok' ? 8 : 7, w1, 22);
-				co.node = sp.node; co.kind = sp.kind; co.disabled = !!sp.disabled;
+				co.node = sp.node; co.kind = sp.kind; co.label = sp.label; co.disabled = !!sp.disabled;
 				var isPrimaryCtrl = (sp.kind === 'ok' || sp.label === '完成' || sp.label === '开始乱斗' || sp.label === '创建房间');
 				var isActiveTab = !!(sp.node && sp.node.classList && sp.node.classList.contains('thundertext'));
 				var isCtrlFoc = ((battleZone === 4 || (dlgIsInteractive && dlgCtrlFocus)) && cs === focusCtrlIdx);
@@ -9402,30 +9476,66 @@
 		if (square) { toggleAutoAI(nn); return; }
 		if (activeDlgCount > 0 && dlgIsInteractive) {
 			var dlgLim = Math.max(0, lastDlgPageCount - 1);
-			// Dual dialog+control focus (classic 左慈 `huashen_cost`): once a Huashen hero is picked, let D-Pad/× pick the skill control!
-			if (dlgCtrlFocus && hasCustomCtrlNow) {
-				var dlgVisCtrls = [];
-				for (var dci = 0; dci < MAX_CONTROLS; dci++) {
-					if (ctrlPool[dci]._vis && ctrlPool[dci].node && !ctrlPool[dci].disabled) dlgVisCtrls.push(dci);
-				}
-				if (dlgVisCtrls.length > 0) {
-					var curPosC = dlgVisCtrls.indexOf(focusCtrlIdx);
-					if (curPosC < 0) { focusCtrlIdx = dlgVisCtrls[0]; curPosC = 0; }
-					if (left) { focusCtrlIdx = dlgVisCtrls[(curPosC + dlgVisCtrls.length - 1) % dlgVisCtrls.length]; return; }
-					if (right) { focusCtrlIdx = dlgVisCtrls[(curPosC + 1) % dlgVisCtrls.length]; return; }
-					if (up) { dlgCtrlFocus = false; return; }
-					if (cross) {
-						var dcO = ctrlPool[focusCtrlIdx];
-						if (dcO && dcO.node && !dcO.disabled) {
-							dlgCtrlFocus = false;
-							if (dcO.kind === 'ok') g.__nnClick.ok(dcO.node);
-							else if (dcO.kind === 'cancel') g.__nnClick.cancel(dcO.node);
-							else if (dcO.kind === 'dom_btn') dispatchDomClick(dcO.node, nn);
-							else g.__nnClick.control(dcO.node);
+			// Collect enabled bottom controls (`更换`, `自由选将`, `确定`, `取消`, classic 左慈 skill controls)
+			var dlgVisCtrls = [];
+			for (var dci = 0; dci < MAX_CONTROLS; dci++) {
+				if (ctrlPool[dci]._vis && ctrlPool[dci].node && !ctrlPool[dci].disabled) dlgVisCtrls.push(dci);
+			}
+			// `chooseButtonTarget`: check whether any battlefield player is currently selectable/selected so controller can pick targets cleanly!
+			var dlgLiveOpps = 0, dlgAnyTargetCan = false;
+			var dlgMeTargetable = !!(nn && nn.game && nn.game.me && nn.game.me.classList &&
+				(nn.game.me.classList.contains('selectable') || nn.game.me.classList.contains('selected')));
+			if (dlgTargetPickActive) {
+				for (var dto = 0; dto < MAX_OPP_SEATS; dto++) {
+					if (seatPool[dto].player) {
+						dlgLiveOpps++;
+						if (seatPool[dto].player.classList && (seatPool[dto].player.classList.contains('selectable') || seatPool[dto].player.classList.contains('selected'))) {
+							dlgAnyTargetCan = true;
 						}
+					}
+				}
+				if (dlgMeTargetable) dlgAnyTargetCan = true;
+				var dlgTotTgts = dlgLiveOpps + (dlgMeTargetable ? 1 : 0);
+				if (!dlgAnyTargetCan) dlgTargetPickFocus = false;
+				if (dlgTargetPickFocus && dlgTotTgts > 0) {
+					if (focusSeatIdx < 0 || focusSeatIdx >= dlgTotTgts) focusSeatIdx = 0;
+					if (left) { focusSeatIdx = (focusSeatIdx + dlgTotTgts - 1) % dlgTotTgts; return; }
+					if (right) { focusSeatIdx = (focusSeatIdx + 1) % dlgTotTgts; return; }
+					if (down) { dlgTargetPickFocus = false; return; }
+					if (cross) {
+						var tpDlg = (focusSeatIdx === dlgLiveOpps && dlgMeTargetable) ? nn.game.me : (seatPool[focusSeatIdx] && seatPool[focusSeatIdx].player);
+						if (tpDlg && tpDlg.classList && (tpDlg.classList.contains('selectable') || tpDlg.classList.contains('selected'))) {
+							g.__nnClick.target(tpDlg);
+						}
+						var okTgtDlg = nn && findConfirmBtn(nn.ui, 'ok', false);
+						if (okTgtDlg) { g.__nnClick.ok(okTgtDlg); dlgTargetPickFocus = false; }
 						return;
 					}
-					if (circle) {
+					if (circle) { dlgTargetPickFocus = false; return; }
+				}
+			} else {
+				dlgTargetPickFocus = false;
+			}
+			// Dual dialog+control focus (classic 左慈 `huashen_cost`, Guozhan `更换`/`自由选将`/`确定`, etc.)
+			if (dlgCtrlFocus && dlgVisCtrls.length > 0) {
+				var curPosC = dlgVisCtrls.indexOf(focusCtrlIdx);
+				if (curPosC < 0) { focusCtrlIdx = dlgVisCtrls[0]; curPosC = 0; }
+				if (left) { focusCtrlIdx = dlgVisCtrls[(curPosC + dlgVisCtrls.length - 1) % dlgVisCtrls.length]; return; }
+				if (right) { focusCtrlIdx = dlgVisCtrls[(curPosC + 1) % dlgVisCtrls.length]; return; }
+				if (up) { dlgCtrlFocus = false; return; }
+				if (cross) {
+					var dcO = ctrlPool[focusCtrlIdx];
+					if (dcO && dcO.node && !dcO.disabled) {
+						dlgCtrlFocus = false;
+						if (dcO.kind === 'ok') g.__nnClick.ok(dcO.node);
+						else if (dcO.kind === 'cancel') g.__nnClick.cancel(dcO.node);
+						else if (dcO.kind === 'dom_btn') dispatchDomClick(dcO.node, nn);
+						else g.__nnClick.control(dcO.node);
+					}
+					return;
+				}
+				if (circle) {
+					if (hasCustomCtrlNow) {
 						// Unselect currently chosen Huashen hero to return to hero selection
 						for (var uxi = 0; uxi < lastDlgPageCount; uxi++) {
 							var ubn = dlgBtnPool[uxi] && dlgBtnPool[uxi].btnNode;
@@ -9434,21 +9544,25 @@
 								break;
 							}
 						}
-						dlgCtrlFocus = false;
-						return;
 					}
-				} else {
 					dlgCtrlFocus = false;
+					return;
 				}
+			} else {
+				dlgCtrlFocus = false;
 			}
 			if (lBtn) { dlgPage = Math.max(0, dlgPage - 1); focusDlgIdx = 0; return; }
 			if (rBtn) { dlgPage++; focusDlgIdx = 0; return; }
 			if (left) { focusDlgIdx = Math.max(0, focusDlgIdx - 1); return; }
 			if (right) { focusDlgIdx = Math.min(dlgLim, focusDlgIdx + 1); return; }
-			if (up) { if (focusDlgIdx >= lastDlgCols) focusDlgIdx -= lastDlgCols; return; }
+			if (up) {
+				if (focusDlgIdx >= lastDlgCols) { focusDlgIdx -= lastDlgCols; return; }
+				if (dlgTargetPickActive && dlgAnyTargetCan) { dlgTargetPickFocus = true; return; }
+				return;
+			}
 			if (down) {
 				if (focusDlgIdx + lastDlgCols <= dlgLim) { focusDlgIdx += lastDlgCols; return; }
-				if (hasCustomCtrlNow) { dlgCtrlFocus = true; focusCtrlIdx = 0; return; }
+				if (dlgVisCtrls.length > 0) { dlgCtrlFocus = true; focusCtrlIdx = dlgVisCtrls[0]; return; }
 				return;
 			}
 			if (cross) {
@@ -9485,16 +9599,33 @@
 						return;
 					} else {
 						var wasSelDlg = !!(bn.classList && bn.classList.contains('selected'));
-						if (!wasSelDlg) {
-							g.__nnClick.button(bn);
+						var okBtnDlg0 = nn && findConfirmBtn(nn.ui, 'ok', false);
+						if (wasSelDlg) {
+							if (okBtnDlg0) {
+								g.__nnClick.ok(okBtnDlg0);
+							} else {
+								// Multi-select (e.g. Guozhan 1/2): pressing × on an already-selected hero UNSELECTS it!
+								g.__nnClick.button(bn);
+							}
+							return;
 						}
+						g.__nnClick.button(bn);
 						var okBtnDlg = nn && findConfirmBtn(nn.ui, 'ok', false);
 						if (okBtnDlg) {
 							var dEv = nn._status && nn._status.event;
 							var dSelMax = (dEv && Array.isArray(dEv.selectButton)) ? dEv.selectButton[1] : ((dEv && typeof dEv.selectButton === 'number') ? dEv.selectButton : 1);
 							var curSelCnt = (nn.ui.selected && Array.isArray(nn.ui.selected.buttons)) ? nn.ui.selected.buttons.length : 0;
-							if (wasSelDlg || !dSelMax || dSelMax <= 1 || curSelCnt >= dSelMax) {
+							if (!dSelMax || dSelMax <= 1 || curSelCnt >= dSelMax) {
 								g.__nnClick.ok(okBtnDlg);
+							}
+						} else if (dlgTargetPickActive && nn && nn.ui && nn.ui.selected && nn.ui.selected.buttons && nn.ui.selected.buttons.length > 0) {
+							// After picking button(s) in `chooseButtonTarget`, automatically focus selectable battlefield targets!
+							for (var dto2 = 0; dto2 < MAX_OPP_SEATS; dto2++) {
+								if (seatPool[dto2].player && seatPool[dto2].player.classList && seatPool[dto2].player.classList.contains('selectable')) {
+									focusSeatIdx = dto2;
+									dlgTargetPickFocus = true;
+									break;
+								}
 							}
 						}
 						return;
@@ -9506,13 +9637,19 @@
 			}
 			if (circle) {
 				if (!g.__nnClick.cancel()) {
+					var closedCtrl = false;
 					for (var cc0 = 0; cc0 < MAX_CONTROLS; cc0++) {
 						var cco = ctrlPool[cc0];
 						if (cco._vis && cco.node && !cco.disabled &&
 						    (cco.node.link === 'cancel2' || cco.node.link === '返回' || cco.node.link === 'cancel')) {
 							g.__nnClick.control(cco.node);
+							closedCtrl = true;
 							break;
 						}
+					}
+					// In forced multi-select (e.g. Guozhan 2-hero pick), ○ unselects the most recently chosen hero!
+					if (!closedCtrl && nn && nn.ui && nn.ui.selected && Array.isArray(nn.ui.selected.buttons) && nn.ui.selected.buttons.length > 0) {
+						g.__nnClick.button(nn.ui.selected.buttons[nn.ui.selected.buttons.length - 1]);
 					}
 				}
 				return;
@@ -9521,6 +9658,7 @@
 		}
 		// Battle Hardware D-Pad + L/R Zone Cycling (`0=hand, 1=target/Chess/Tafang/Stone board, 2=skill, 3=equip, 4=ctrl`)
 		var liveOpps = 0, activeSkillCnt = 0, activeEquipCnt = 0, activeCtrlCnt = 0, hasActionChoiceCtrl = false;
+		var enabledCtrlIndices = [];
 		for (var oi2 = 0; oi2 < MAX_OPP_SEATS; oi2++) if (seatPool[oi2].player) liveOpps++;
 		var meTargetable = !!(nn && nn.game && nn.game.me && nn.game.me.classList &&
 			(nn.game.me.classList.contains('selectable') || nn.game.me.classList.contains('selected')));
@@ -9533,11 +9671,12 @@
 		}
 		var chessMaxCells = chessBoardActive ? Math.min(CHESS_CELL_CAP, Math.max(1, lastChessCols) * Math.max(1, lastChessRows)) : 0;
 		var hasBoardZone = (chessBoardActive && chessMaxCells > 0) || (stoneBoardActive && (stoneRowLens[0] + stoneRowLens[1]) > 0);
-		for (var ski2 = 0; ski2 < 5; ski2++) if (meSkillPool[ski2]._vis && meSkillPool[ski2].isActive && meSkillPool[ski2].ctrlNode) activeSkillCnt++;
+		for (var ski2 = 0; ski2 < MAX_SKILLS; ski2++) if (meSkillPool[ski2]._vis && meSkillPool[ski2].isActive && meSkillPool[ski2].ctrlNode) activeSkillCnt++;
 		for (var eqi2 = 0; eqi2 < MAX_EQUIPS; eqi2++) if (equipPool[eqi2]._vis && equipPool[eqi2].cardObj) activeEquipCnt++;
 		for (var cti2 = 0; cti2 < MAX_CONTROLS; cti2++) {
 			if (ctrlPool[cti2]._vis && ctrlPool[cti2].node && !ctrlPool[cti2].disabled) {
 				activeCtrlCnt++;
+				enabledCtrlIndices.push(cti2);
 				if (ctrlPool[cti2].kind === 'ctrl' || ctrlPool[cti2].kind === 'dom_btn') hasActionChoiceCtrl = true;
 			}
 		}
@@ -9546,11 +9685,13 @@
 		if (battleZone === 1 && !hasBoardZone && totalTargets === 0) battleZone = 0;
 		if (battleZone === 4 && activeCtrlCnt === 0) battleZone = 0;
 		if (battleZone === 1 && !hasBoardZone && focusSeatIdx >= totalTargets) focusSeatIdx = Math.max(0, totalTargets - 1);
-		// Auto-focus control bar on `chooseControl`, or grid cursor on Chess/Tafang move/deployment
+		// Auto-focus control bar on `chooseControl` from ANY previous battleZone (fixes Guozhan 知己知彼/先驱/水淹七军/明置 after target or skill selection!)
 		var evNowB = nn && nn._status && nn._status.event;
-		if (battleZone === 0 && hasActionChoiceCtrl && evNowB && evNowB.name === 'chooseControl') {
+		if (hasActionChoiceCtrl && evNowB && evNowB.name === 'chooseControl') {
 			battleZone = 4;
-			if (focusCtrlIdx >= activeCtrlCnt) focusCtrlIdx = 0;
+			if (enabledCtrlIndices.indexOf(focusCtrlIdx) < 0) focusCtrlIdx = enabledCtrlIndices[0];
+		} else if (battleZone === 4 && enabledCtrlIndices.length > 0 && enabledCtrlIndices.indexOf(focusCtrlIdx) < 0) {
+			focusCtrlIdx = enabledCtrlIndices[0];
 		} else if (battleZone === 0 && chessBoardActive && nn && nn.ui &&
 			((Array.isArray(nn.ui.movegrids) && nn.ui.movegrids.length > 0) || (evNowB && Array.isArray(evNowB.playergrids) && evNowB.playergrids.length > 0))) {
 			battleZone = 1;
@@ -9567,12 +9708,16 @@
 				}
 				if (battleZone === 2 && activeSkillCnt > 0) { focusSkillIdx = 0; break; }
 				if (battleZone === 3 && activeEquipCnt > 0) { focusEquipIdx = 0; break; }
-				if (battleZone === 4 && activeCtrlCnt > 0) { focusCtrlIdx = 0; break; }
+				if (battleZone === 4 && activeCtrlCnt > 0) { focusCtrlIdx = enabledCtrlIndices[0]; break; }
 			}
 			return;
 		}
 		if (left) {
-			if (battleZone === 4 && activeCtrlCnt > 0) { focusCtrlIdx = (focusCtrlIdx + activeCtrlCnt - 1) % activeCtrlCnt; return; }
+			if (battleZone === 4 && enabledCtrlIndices.length > 0) {
+				var ePosL = enabledCtrlIndices.indexOf(focusCtrlIdx);
+				focusCtrlIdx = enabledCtrlIndices[(ePosL < 0 ? 0 : (ePosL + enabledCtrlIndices.length - 1)) % enabledCtrlIndices.length];
+				return;
+			}
 			if (battleZone === 1 && chessBoardActive && lastChessCols > 0) {
 				var cRowL = (chessCursorIdx / lastChessCols) | 0, cColL = chessCursorIdx % lastChessCols;
 				chessCursorIdx = cRowL * lastChessCols + ((cColL + lastChessCols - 1) % lastChessCols);
@@ -9590,7 +9735,11 @@
 			return;
 		}
 		if (right) {
-			if (battleZone === 4 && activeCtrlCnt > 0) { focusCtrlIdx = (focusCtrlIdx + 1) % activeCtrlCnt; return; }
+			if (battleZone === 4 && enabledCtrlIndices.length > 0) {
+				var ePosR = enabledCtrlIndices.indexOf(focusCtrlIdx);
+				focusCtrlIdx = enabledCtrlIndices[(ePosR < 0 ? 0 : (ePosR + 1)) % enabledCtrlIndices.length];
+				return;
+			}
 			if (battleZone === 1 && chessBoardActive && lastChessCols > 0) {
 				var cRowR = (chessCursorIdx / lastChessCols) | 0, cColR = chessCursorIdx % lastChessCols;
 				chessCursorIdx = cRowR * lastChessCols + ((cColR + 1) % lastChessCols);
@@ -9726,6 +9875,28 @@
 		}
 		if (circle && nn && nn.ui) {
 			battleZone = 0;
+			var evCur2 = nn._status && nn._status.event;
+			if (evCur2 && evCur2.name === 'chooseControl') {
+				for (var cc0b = 0; cc0b < MAX_CONTROLS; cc0b++) {
+					var cco0 = ctrlPool[cc0b];
+					if (cco0._vis && cco0.node && !cco0.disabled &&
+					    (cco0.node.link === 'cancel2' || cco0.node.link === '返回' || cco0.node.link === 'cancel')) {
+						g.__nnClick.control(cco0.node);
+						return;
+					}
+				}
+				// Single-button view-only `chooseControl` (e.g. Guozhan 知己知彼 / 先驱 `controls: ["ok"]`): ○ dismisses cleanly!
+				if (Array.isArray(evCur2.controls) && evCur2.controls.length === 1 && evCur2.controls[0] === 'ok') {
+					for (var ccOk = 0; ccOk < MAX_CONTROLS; ccOk++) {
+						var cOk = ctrlPool[ccOk];
+						if (cOk._vis && cOk.node && !cOk.disabled && (cOk.node.link === 'ok' || cOk.label === '确定')) {
+							g.__nnClick.control(cOk.node);
+							return;
+						}
+					}
+				}
+				return;
+			}
 			var cancelBtnNow = findConfirmBtn(nn.ui, 'cancel', false);
 			if (cancelBtnNow) { g.__nnClick.cancel(cancelBtnNow); return; }
 			for (var cc1 = 0; cc1 < MAX_CONTROLS; cc1++) {
@@ -9736,7 +9907,6 @@
 					return;
 				}
 			}
-			var evCur2 = nn._status && nn._status.event;
 			if (evCur2 && evCur2.endButton && evCur2.type === 'phase') {
 				var eb2 = (evCur2.endButton.childNodes && evCur2.endButton.childNodes.length > 0) ? evCur2.endButton.childNodes[0] : evCur2.endButton;
 				if (eb2) g.__nnClick.control(eb2);
