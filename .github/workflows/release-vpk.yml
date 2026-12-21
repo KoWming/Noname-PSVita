@@ -162,9 +162,9 @@ jobs:
           VPK_NAME: ${{ steps.meta.outputs.vpk_name }}
         run: |
           set -euo pipefail
-          python3 port/scripts/optimize_vpk_zip.py "port/build-vita/${VPK_NAME}"
           mkdir -p dist
           cp "port/build-vita/${VPK_NAME}" "dist/${VPK_NAME}"
+          python3 port/scripts/optimize_vpk_zip.py "dist/${VPK_NAME}"
           unzip -t "dist/${VPK_NAME}" | tail -n 15
           python3 - << 'EOF'
           import os, struct, zipfile
