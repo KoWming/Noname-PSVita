@@ -354,14 +354,50 @@ export default async function vitaPreload({ lib, game, get, _status, ui, ai }) {
 		}
 	}
 
-	// Load ONLY user-enabled character & card packs at startup (slashes Vita boot time 6x and RAM by ~100 MiB!).
-	// All 26 character packs & 10 card packs remain in VFS and can be toggled on anytime in Menu -> 武将/卡牌!
+	// Load user-enabled character & card packs plus each enabled pack's direct skill-hub dependencies
+	// (mirrors upstream `loading.ts:144`: disabled dependency packs still register `lib.skill`/`lib.translate`
+	// WITHOUT adding their heroes to `lib.character` or `自由选将`, while avoiding loading all 26 packs / 15 MiB!).
+	// Fixes cross-pack skill breakage such as 左慈 `huashen` (`shenhua` -> `refresh.rehuashen`),
+	// 旧袁术 `ol_yuanshu` (`old` -> `sp.wangzun`/`tongji`), 标公孙瓒/李典/甘夫人 (`standard` -> `refresh`/`sp`), etc.
 	const enabledCharSet = new Set(
 		Array.isArray(activeCfg && activeCfg.characters) && activeCfg.characters.length > 0
 			? activeCfg.characters
 			: ["standard", "shenhua", "refresh", "yijiang", "extra", "sp"]
 	);
-	enabledCharSet.add("standard");
+	const CHAR_PACK_SKILL_DEPS = {
+		standard: ["refresh", "sp"],
+		shenhua:  ["refresh", "sp"],
+		refresh:  ["shenhua", "yijiang", "sp"],
+		yijiang:  ["refresh"],
+		extra:    ["refresh"],
+		sp:       ["refresh", "shenhua"],
+		old:      ["sp", "yijiang", "shenhua", "refresh"],
+		mobile:   ["refresh", "shenhua", "yijiang", "sp"],
+		onlyOL:   ["refresh", "shenhua", "yijiang", "sp"],
+		sb:       ["refresh", "shenhua"],
+		tw:       ["refresh", "shenhua", "yijiang", "sp"],
+		sp2:      ["refresh", "shenhua", "sp", "yijiang"],
+		jsrg:     ["refresh", "sp"],
+		clan:     ["refresh"],
+		huicui:   ["sp", "yijiang"],
+		newjiang: ["shenhua"],
+		sixiang:  ["sp", "yijiang"],
+		xianding: ["refresh", "shenhua", "sp"],
+		offline:  ["refresh", "shenhua", "yijiang", "sp"],
+		bingshi:  ["shenhua"],
+		sxrm:     ["yijiang"],
+		collab:   ["refresh", "sp", "extra"],
+		diy:      ["refresh", "shenhua", "yijiang", "sp"],
+		key:      ["sp"],
+	};
+	const loadCharSet = new Set(enabledCharSet);
+	loadCharSet.add("standard");
+	for (const pk of enabledCharSet) {
+		const deps = CHAR_PACK_SKILL_DEPS[pk];
+		if (deps) {
+			for (let di = 0; di < deps.length; di++) loadCharSet.add(deps[di]);
+		}
+	}
 	const enabledCardSet = new Set(
 		Array.isArray(activeCfg && activeCfg.cards) && activeCfg.cards.length > 0
 			? activeCfg.cards
@@ -389,7 +425,7 @@ export default async function vitaPreload({ lib, game, get, _status, ui, ai }) {
 				if (pkg.character) {
 					const keptChars = {};
 					for (const k of Object.keys(pkg.character)) {
-						if (enabledCharSet.has(k) && (__nn.vfs_exists(`character/${k}/index.js`) || __nn.vfs_exists(`character/${k}.js`))) {
+						if (loadCharSet.has(k) && (__nn.vfs_exists(`character/${k}/index.js`) || __nn.vfs_exists(`character/${k}.js`))) {
 							keptChars[k] = pkg.character[k];
 						}
 					}
@@ -532,6 +568,46 @@ export default async function vitaPreload({ lib, game, get, _status, ui, ai }) {
 				}).length;
 			},
 		},
+		rehuashen: {
+			banned: ["lisu", "sp_xiahoudun", "xushao", "jsrg_xushao", "zhoutai", "old_zhoutai", "shixie", "xin_zhoutai", "dc_shixie", "old_shixie"],
+			bannedType: ["Charlotte", "主公技", "觉醒技", "限定技", "隐匿技", "使命技"],
+			drawCharacter(player, list) {
+				if (!player || !Array.isArray(list) || !list.length) return;
+				game.broadcastAll(
+					function (p, lst) {
+						if (p && p.isUnderControl && p.isUnderControl(true)) {
+							const cards = [];
+							for (let i = 0; i < lst.length; i++) {
+								const cardname = "huashen_card_" + lst[i];
+								lib.card[cardname] = { fullimage: true, image: "character:" + lst[i] };
+								lib.translate[cardname] = get.rawName2(lst[i]);
+								cards.push(game.createCard(cardname, "", ""));
+							}
+							p.$draw(cards, "nobroadcast");
+						}
+					},
+					player,
+					list
+				);
+			},
+			$createButton(item, type, position, noclick, node) {
+				node = ui.create.buttonPresets.character(item, "character", position, noclick);
+				const info = lib.character && lib.character[item];
+				const bannedType = (lib.skill.rehuashen && lib.skill.rehuashen.bannedType) || ["Charlotte", "主公技", "觉醒技", "限定技", "隐匿技", "使命技"];
+				const skList = info && (Array.isArray(info[3]) ? info[3] : info.skills);
+				const skills = Array.isArray(skList)
+					? skList.filter(skill => !get.skillCategoriesOf(skill, get.player()).some(t => bannedType.includes(t)))
+					: [];
+				if (skills.length) {
+					const skillstr = skills.map(i => `[${get.translation(i)}]`).join("<br>");
+					const grp = info && (info[1] || info.group || "qun");
+					const skillnode = ui.create.caption(`<div class="text" data-nature=${get.groupnature(grp, "raw")}m style="font-family: ${lib.config.name_font || "xinwei"},xinwei">${skillstr}</div>`, node);
+					skillnode.style.left = "2px";
+					skillnode.style.bottom = "2px";
+				}
+				return node;
+			},
+		},
 	};
 	if (get && typeof get.info === "function") {
 		get.info = function (item, current) {
@@ -541,7 +617,9 @@ export default async function vitaPreload({ lib, game, get, _status, ui, ai }) {
 					const fb = crossPackHelperFallbacks[item];
 					if (fb === undefined) return info;
 					for (const fk in fb) {
-						if (typeof info[fk] !== "function") return Object.assign({}, fb, info);
+						if (typeof fb[fk] === "function" ? typeof info[fk] !== "function" : info[fk] === undefined) {
+							return Object.assign({}, fb, info);
+						}
 					}
 					return info;
 				}

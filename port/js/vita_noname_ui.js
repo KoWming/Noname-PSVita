@@ -7963,6 +7963,8 @@
 			if (hasCustomCtrlNow && !prevCustomCtrlReady) {
 				dlgCtrlFocus = true;
 				focusCtrlIdx = 0;
+			} else if (!hasCustomCtrlNow && prevCustomCtrlReady) {
+				dlgCtrlFocus = false;
 			}
 			prevCustomCtrlReady = hasCustomCtrlNow;
 
